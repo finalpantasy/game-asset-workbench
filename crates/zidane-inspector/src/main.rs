@@ -30,6 +30,7 @@ mod rkdeform;
 mod lockscmd;
 mod lrview;
 mod terraincmd;
+mod charrefs;
 mod smrpg;
 mod ffixcmd;
 mod inventorycmd;
@@ -54,7 +55,7 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 
   gaw [view] [file.glb] [--parts DIR] [--part NAME] [--screenshot out.png]
       Opens the window. With a file it opens Inspect, without one it opens Compare.
-      Window options: --page inspect|compare|swap|mark|terrain, --a FILE, --b FILE, --clip NAME, --time SEC,
+      Window options: --page inspect|compare|swap|mark|terrain|references, --a FILE, --b FILE, --clip NAME, --time SEC,
       Inspect and Compare can play and scrub rigid, skinned, and morph position animation.
       --size field|battle|close, --advanced, --changes, --dead, --tol N.
       Safe swap page: --page swap [--image NAME | --image-index INDEX] [--png painted.png]
@@ -67,6 +68,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       (one command per line, see workbench/README.md) and --requests-dir DIR saves requests there.
   gaw view [field.hf.json] --page terrain [--screenshot out.png]
       Open the Terrain page to view a hillshade and artifact findings.
+  gaw view --page references [--front FRONT.png --side SIDE.png --landmarks POINTS.json]
+      Mark and measure front and side character reference images. --reference-preview shows the aligned sheet.
   gaw project [--json]
       Reports resolved project paths. All commands accept --project DIR (or GAW_PROJECT).
       Optional DIR/gaw-project.json: stock, parts, goldens, game_root; paths are relative to DIR.
@@ -180,7 +183,7 @@ file.glb defaults to the stock export; --parts defaults to the UV kit's parts fo
 const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
-    "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
+    "--front", "--side", "--landmarks", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];
 
@@ -248,7 +251,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ "fbx") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("weights" | "deform-check" | "deform")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("smrpg" | "ffix" | "inventory" | "contact-sheet" | "textures" | "clips" | "sprite-sheet" | "sprite-frames")) => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ "terrain") => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("terrain" | "character-references")) => (c.to_owned(), all[1..].to_vec()),
         // A word that is not a file is a mistyped command: say so instead of opening the window.
         Some(c) if !c.starts_with("--") && !Path::new(c).exists() => ("help".to_owned(), vec![]),
         _ => ("view".to_owned(), all.clone()),
@@ -271,6 +274,7 @@ fn main() -> std::process::ExitCode {
         println!("{}", lockscmd::LOCKS_USAGE);
         println!("{}", lrview::LRVIEW_USAGE);
         println!("{}", terraincmd::TERRAIN_USAGE);
+        println!("{}", charrefs::USAGE);
         println!("{}", smrpg::USAGE);
         println!("{}", ffixcmd::USAGE);
         println!("{}", inventorycmd::USAGE);
@@ -325,6 +329,7 @@ fn main() -> std::process::ExitCode {
         "locks" => lockscmd::locks_cmd(&args),
         "lrview" => lrview::lrview_cmd(&args),
         "terrain" => terraincmd::terrain_cmd(&args),
+        "character-references" => charrefs::run(&args),
         "smrpg" => smrpg::run(&args),
         "ffix" => ffixcmd::run(&args),
         "roundtrip" => roundtrip(&args),
@@ -359,6 +364,7 @@ fn main() -> std::process::ExitCode {
         println!("{}", rkdeform::RKDEFORM_USAGE);
             println!("{}", lrview::LRVIEW_USAGE);
             println!("{}", terraincmd::TERRAIN_USAGE);
+            println!("{}", charrefs::USAGE);
             println!("{}", smrpg::USAGE);
             println!("{}", ffixcmd::USAGE);
         println!("{}", inventorycmd::USAGE);

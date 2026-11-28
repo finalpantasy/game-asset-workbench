@@ -25,6 +25,10 @@ Set `--blender`, `--pymusiclooper`, or `--fadtk` at launch to use a separate ins
 
 To use FFIX lookup, set `--ffix-library` when you start the server. Choose a trusted reference library because GAW runs its Python query helper.
 
+## Character references
+
+Use `gaw_character_references` with front and side PNGs and a landmark file saved from **References**. It returns width and depth by section, view offsets, and aligned PNGs that share one scale and origin. [Landmark format and Blender coordinates](../skills/gaw/references/character-references.md)
+
 ## Rigging and character export
 
 1. Run `gaw_weights` with a candidate `model`, a skinned `reference`, and a new `output` folder. Set `adopt_skeleton` for a bare mesh and look for `weighted.glb` and `weights.json` in the output.

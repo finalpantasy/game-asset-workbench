@@ -166,6 +166,11 @@ TOOLS = {
         Field("before", "file"), Field("after", "file"),
         Field("clips", "text", "--clips", True), Field("steps", "int", "--steps", True),
     )),
+    "gaw_character_references": Tool("Align front and side PNGs from landmarks and measure character proportions.", "gaw",
+                                    ("character-references",), (
+        Field("front", "file"), Field("side", "file"), Field("landmarks", "file", "--landmarks"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="reference-report.json"),
     "gaw_weights": Tool("Transfer skin weights or adopt the reference rig. Writes weighted.glb and weights.json.", "gaw",
                         ("weights",), (
         Field("model", "file"), Field("reference", "file", "--from"), Field("output", "new_dir", "--out"),
