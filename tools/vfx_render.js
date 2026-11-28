@@ -175,7 +175,10 @@ const VfxRender = (() => {
         const scale = Math.min(canvas.width * .77 / Math.max(high[a] - low[a], .25),
                                canvas.height * .77 / Math.max(high[b] - low[b], .25)) * zoom;
         const mid = low.map((value, i) => (value + high[i]) / 2);
-        return {scale, project: (p) => [canvas.width / 2 + (p[a] - mid[a]) * scale,
+        const right = [0, 0, 0], up = [0, 0, 0];
+        right[a] = up[b] = 1;
+        const toward = {xy: [0, 0, 1], zy: [-1, 0, 0], xz: [0, 1, 0]}[view];
+        return {scale, right, up, toward, project: (p) => [canvas.width / 2 + (p[a] - mid[a]) * scale,
                                         canvas.height / 2 - (p[b] - mid[b]) * scale]};
     }
 
@@ -185,13 +188,15 @@ const VfxRender = (() => {
         const tilt = Math.PI / 5;
         const up = [-Math.sin(Math.PI / 6) * Math.sin(tilt), Math.cos(tilt),
                     -Math.cos(Math.PI / 6) * Math.sin(tilt)];
+        const toward = [Math.sin(Math.PI / 6) * Math.cos(tilt), Math.sin(tilt),
+                        Math.cos(Math.PI / 6) * Math.cos(tilt)];
         const mid = low.map((value, i) => (value + high[i]) / 2);
         const dimensions = high.map((value, i) => value - low[i]);
         const span = (axis) => axis.reduce((sum, v, i) => sum + Math.abs(v) * dimensions[i], 0);
         const scale = .77 * zoom * Math.min(canvas.width / Math.max(span(right), .25),
                                             canvas.height / Math.max(span(up), .25));
         const projection = (point, axis) => axis.reduce((sum, value, i) => sum + (point[i] - mid[i]) * value, 0);
-        return {scale, project: (point) => [canvas.width / 2 + projection(point, right) * scale,
+        return {scale, right, up, toward, project: (point) => [canvas.width / 2 + projection(point, right) * scale,
                                             canvas.height / 2 - projection(point, up) * scale]};
     }
 

@@ -30,6 +30,8 @@ canvas, video { width: 100%; aspect-ratio: 16/9; display: block; background: #15
 #bloom-row input { width: 86px; }
 #renderer-status { display: block; padding: 0 12px 10px; white-space: normal; }
 #renderer-status:empty { display: none; }
+#open-stage { margin-top: 8px; }
+#stage-status { display: block; white-space: normal; }
 figcaption { padding: 5px 10px; color: var(--text-muted); }
 #offset-row input { width: 85px; }
 #offset-row[hidden] { display: none; }
@@ -118,6 +120,25 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
                 <output id="bake-message" role="status"></output>
             </div>
         </details>
+        <details id="stage-panel" hidden>
+            <summary>Battle stage</summary>
+            <input id="stage-file" type="file" accept=".json,application/json" aria-label="Stage JSON" hidden>
+            <button id="open-stage">Open stage…</button>
+            <output id="stage-status" role="status"></output>
+            <label>Show stage <input type="checkbox" id="stage-enabled"></label>
+            <div id="stage-settings" hidden>
+                <label>Floor height <input type="number" id="stage-floor" min="-1000" max="1000" step="any"></label>
+                <label>Soft edge <input type="number" id="stage-softness" min="0.001" max="4" step="any"></label>
+                <label>Show target <input type="checkbox" id="stage-target"></label>
+                <div id="target-settings" hidden>
+                    <label>Target X <input type="number" id="stage-x" min="-1000" max="1000" step="any"></label>
+                    <label>Target Z <input type="number" id="stage-z" min="-1000" max="1000" step="any"></label>
+                    <label>Target height <input type="number" id="stage-height" min="0.05" max="20" step="any"></label>
+                    <label>Target radius <input type="number" id="stage-radius" min="0.01" max="10" step="any"></label>
+                </div>
+                <button id="download-stage">Download stage</button>
+            </div>
+        </details>
         <label>Layer <select id="emitter"></select></label>
         <fieldset><legend>Physics</legend>
             <label>Gravity X <input id="gx" type="number" step="any" min="-1000" max="1000"></label>
@@ -172,10 +193,82 @@ const canvas = $("viewport");
 const ctx = canvas.getContext("2d");
 const gpuCanvas = $("gpu-viewport"), rendererSelect = $("renderer");
 let gpu = null, gpuFrame = null;
+const initialStage = effect.preview.stage;
+const defaultTarget = {x: 0, z: 0, height: 1.62, radius: .37};
+const stageFields = ["floor", "softness"];
+const targetFields = ["x", "z", "height", "radius"];
+let stage;
+
+function updateStage() {
+    const enabled = $("stage-enabled").checked;
+    const targetEnabled = $("stage-target").checked;
+    const inputs = [...stageFields, ...(targetEnabled ? targetFields : [])]
+        .map(name => $("stage-" + name));
+    $("stage-settings").hidden = !enabled;
+    $("target-settings").hidden = !targetEnabled;
+    const invalid = inputs.some(input => !input.validity.valid || !Number.isFinite(input.valueAsNumber));
+    $("download-stage").disabled = invalid;
+    if (enabled && invalid) return;
+    const [floor, softness, x, z, height, radius] = inputs.map(input => input.valueAsNumber);
+    stage = enabled ? {floor, softness, target: targetEnabled ? {x, z, height, radius} : null} : null;
+    gpuFrame = null;
+}
+
+function loadStage(config) {
+    $("stage-enabled").checked = Boolean(config);
+    $("stage-target").checked = !config || config.target !== null;
+    $("stage-floor").value = config?.floor ?? 0;
+    $("stage-softness").value = config?.softness ?? .16;
+    for (const [name, value] of Object.entries(config?.target ?? defaultTarget)) {
+        $("stage-" + name).value = value;
+    }
+    if (config) {
+        $("view").value = config.view;
+        $("zoom").value = config.zoom;
+    }
+    updateStage();
+}
+
+function validNumbers(data, fields) {
+    return data && fields.every(name => {
+        const field = $("stage-" + name);
+        return Number.isFinite(data[name]) && data[name] >= Number(field.min) && data[name] <= Number(field.max);
+    });
+}
+
+$("open-stage").addEventListener("click", () => $("stage-file").click());
+$("stage-file").addEventListener("change", async () => {
+    const input = $("stage-file");
+    const file = input.files[0];
+    if (!file) return;
+    input.value = "";
+    const message = $("stage-status");
+    try {
+        if (file.size > 4096) throw new Error("Stage JSON must be at most 4 KiB.");
+        const config = JSON.parse(await file.text());
+        if (!validNumbers(config, stageFields) || Object.keys(config).length !== 5 ||
+            !["xy", "zy", "xz", "3q"].includes(config.view) || ![1, 1.5, 2, 3].includes(config.zoom) ||
+            (config.target !== null && (!validNumbers(config.target, targetFields) ||
+                Object.keys(config.target).length !== 4))) {
+            throw new Error("Check the stage view, zoom, floor, soft edge, and target fields.");
+        }
+        loadStage(config);
+        message.value = "Stage loaded.";
+    } catch (error) {
+        message.value = error instanceof SyntaxError ? "Unable to read stage JSON." : error.message;
+    }
+});
+$("stage-panel").addEventListener("input", updateStage);
+$("download-stage").addEventListener("click", () => {
+    const data = {view: $("view").value, zoom: Number($("zoom").value), ...stage};
+    download(new Blob([JSON.stringify(data, null, 2) + "\n"], {type: "application/json"}), "particle-stage.json");
+});
+loadStage(initialStage);
 
 function showRenderer(enabled, message = "") {
     gpuCanvas.hidden = !enabled;
     $("bloom-row").hidden = !enabled;
+    $("stage-panel").hidden = !enabled;
     rendererSelect.value = enabled ? "webgpu" : "canvas";
     $("renderer-status").value = message;
     gpuFrame = null;
@@ -370,7 +463,7 @@ function drawParticles(camera, view, zoom) {
         const key = [time, view, zoom, bloom].join(",");
         try {
             if (gpuFrame?.key !== key) {
-                gpuFrame = {key, active: gpu.draw(effect, time, camera, visible, bloom)};
+                gpuFrame = {key, active: gpu.draw(effect, time, camera, visible, bloom, stage)};
             }
             return gpuFrame.active;
         } catch (error) {

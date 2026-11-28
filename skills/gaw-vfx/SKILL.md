@@ -23,6 +23,18 @@ Choose **WebGPU** under **Renderer**. Use **Bloom** to see how bright layers glo
 
 Open straight into WebGPU with `--preview-renderer webgpu --preview-bloom 0.7`. Bloom accepts values from 0 to 2. MCP accepts the same settings as `preview_renderer` and `preview_bloom`. Hardware WebGPU needs a supported browser and graphics driver. The preview returns to Canvas if WebGPU is unavailable or the device is lost.
 
+## Check particles against battle stage depth
+
+In WebGPU mode, open **Battle stage** and turn on **Show stage**. Set the stand-in target's position, height, and radius. Check the spell from **Three-quarter** to see whether the trails wrap behind the target and clear its silhouette. Set **Floor height** and **Soft edge** in world units. Soft edge controls how far the particle fades from the floor or target surface.
+
+**Download stage** saves the floor, target, current view, and zoom in a separate JSON file. Reopen it with **Open stage…**, CLI `--preview-stage particle-stage.json`, or MCP `preview_stage`.
+
+```json
+{"view":"3q","zoom":2,"floor":0,"softness":0.16,"target":{"x":0,"z":0,"height":1.62,"radius":0.37}}
+```
+
+Use `"target": null` for a floor-only check. The stage is a preview aid. The recipe still controls simulated floor contacts, and the flipbook renders the spell on a transparent background.
+
 ## Recipe
 
 The root contains schema_version 1, seed, duration in seconds, and emitters. Each emitter gives name, duration, life as a minimum and maximum, size in world units, and color as two hex colors. Start, burst count, and particles per second are optional.
