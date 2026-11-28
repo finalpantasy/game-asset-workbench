@@ -1,0 +1,12 @@
+{
+  "zidane_stock": "local/Zidane-idle.glb",
+  "zidane_overlays": "local/Zidane-idle-overlays.glb",
+  "zidane_parts": "local/parts",
+  "zidane_texture_only": "local/Zidane-texture-only.glb",
+  "zidane_glove_repair": "local/Zidane-gloves-thumb-uv-repair.glb",
+  "zidane_garment_finish": "local/Zidane-v29b-garment-finish.glb",
+  "zidane_belt": "local/Zidane-belt-strap-v3-v13-boundary-leftline.glb",
+  "zidane_hair": "local/Zidane-hair-stock-mesh.glb",
+  "vivi_stock": "local/Vivi-idle.glb",
+  "vivi_relayout": "local/Vivi-uv4k-v1.glb"
+}

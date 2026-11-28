@@ -11,7 +11,30 @@ use wb_core::Model;
 const LIMIT: Duration = Duration::from_secs(600);
 
 pub fn script() -> PathBuf {
+    if let Some(path) = std::env::current_exe().ok().and_then(|exe| bundled_script(&exe)) {
+        return path;
+    }
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("tools").join("uv_relayout.py")
+}
+
+fn bundled_script(exe: &Path) -> Option<PathBuf> {
+    let path = exe.parent()?.join("tools/uv_relayout.py");
+    path.is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod bundle_tests {
+    use super::*;
+    #[test]
+    fn bundled_blender_script_is_found_beside_the_executable() {
+        let root = std::env::temp_dir().join(format!("gaw-script-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("tools")).unwrap();
+        let exe = root.join("gaw.exe");
+        assert!(bundled_script(&exe).is_none());
+        std::fs::write(root.join("tools/uv_relayout.py"), b"# fixture").unwrap();
+        assert_eq!(bundled_script(&exe), Some(root.join("tools/uv_relayout.py")));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
 
 /// `--blender PATH`, else the newest Blender under Program Files.
@@ -38,11 +61,7 @@ pub fn check_dir(out: &Path) -> Result<PathBuf, String> {
     if out.exists() && std::fs::read_dir(out).map(|mut d| d.next().is_some()).unwrap_or(true) {
         return Err(format!("{} is not empty; pick a new folder (nothing is overwritten)", out.display()));
     }
-    let low = std::path::absolute(out).map_err(|e| e.to_string())?.to_string_lossy().replace('/', "\\").to_ascii_lowercase();
-    let root = crate::swapjob::GAME_ROOT.to_ascii_lowercase();
-    if low.starts_with(&root) && !low.starts_with(&format!("{root}\\modding\\")) {
-        return Err("the output would land in the installed game; use a folder under Modding".into());
-    }
+    crate::project::get().ensure_not_game(out)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     Ok(out.to_path_buf())
 }
@@ -104,10 +123,12 @@ pub fn to_json(c: &Checks) -> Value {
     json!({
         "passed": c.passed(),
         "same_skeleton": c.same_skeleton, "same_clips": c.same_clips, "same_triangles": c.same_triangles(),
+        "same_geometry": c.same_geometry(), "mesh_counts": c.mesh_counts,
         "unique": c.unique(), "looks_same": c.looks_same(),
         "limits": { "max_mean_diff": relayout::MAX_MEAN_DIFF, "max_over_24_share": 0.01, "max_shared_texels": relayout::MAX_SHARED_AFTER },
         "meshes": c.meshes.iter().map(|m| json!({
             "name": m.name, "image": m.image, "triangles": m.triangles, "texture_px": m.texture_px,
+            "same_geometry": m.same_geometry,
             "shared_texels_at_1024": m.shared_texels, "kept_stock_shared_texels": m.kept_shared, "density_median": m.density_median.map(|d| d.round()),
         })).collect::<Vec<_>>(),
         "views": c.views.iter().map(|v| json!({
@@ -118,7 +139,7 @@ pub fn to_json(c: &Checks) -> Value {
 
 pub fn print(c: &Checks) {
     let ok = |b: bool| if b { "ok" } else { "FAILED" };
-    println!("skeleton {}   clips {}   triangles {}", ok(c.same_skeleton), ok(c.same_clips), ok(c.same_triangles()));
+    println!("skeleton {}   clips {}   geometry {} ({} -> {} meshes)", ok(c.same_skeleton), ok(c.same_clips), ok(c.same_geometry()), c.mesh_counts[0], c.mesh_counts[1]);
     for m in &c.meshes {
         println!(
             "  {} ({}): {} x {} -> {} x {} px   texels on two surfaces {} -> {}   density median {:.0} -> {:.0}",
@@ -126,6 +147,9 @@ pub fn print(c: &Checks) {
         );
         if m.kept_shared > 0 {
             println!("      of those, {} sit in boxes kept at their stock place on purpose; {} others", m.kept_shared, m.unplanned_shared());
+        }
+        if !m.same_geometry {
+            println!("      mesh name, triangle positions, or winding changed ({} -> {} triangles)", m.triangles[0], m.triangles[1]);
         }
     }
     for v in &c.views {

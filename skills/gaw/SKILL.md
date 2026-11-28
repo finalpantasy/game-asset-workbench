@@ -15,6 +15,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 
 | You need to | Command | Details |
 |---|---|---|
+| Use a separate character project and inspect its resolved paths | `project --project DIR --json` | `references/project.md` |
 | See what a candidate changed against stock | `compare A.glb B.glb` | `references/inspect.md` |
 | Count triangles, dead triangles, unused texels | `report` | `references/inspect.md` |
 | See UV islands, shared texels, what paint touches | `uv --part NAME` | `references/inspect.md` |

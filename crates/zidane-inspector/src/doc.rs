@@ -311,22 +311,8 @@ pub struct Known {
 }
 
 pub fn known_files() -> Vec<Known> {
-    let root = PathBuf::from(r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding");
-    let x = |p: &str| root.join(p);
-    [
-        ("Stock Zidane", "The game's own model and 512 textures", x(r"exports\Zidane-idle.glb")),
-        ("Fabric v26 C", "Chosen fabric weave, 4K textures", x(r"experiments\stock-zidane-hd-v1\fabric-v26\c\Zidane-v26-c.glb")),
-        ("Finish v29", "Garment finish baseline, 4K", x(r"experiments\stock-zidane-hd-v1\finish-v29\Zidane-v29-garment-finish.glb")),
-        ("Finish v29b", "v29 with the waist linen; later passes build on this", x(r"experiments\stock-zidane-hd-v1\finish-v29\Zidane-v29b-garment-finish.glb")),
-        ("Gloves v5 (accepted)", "Accepted glove paint with the thumb UV repair", x(r"experiments\stock-zidane-hd-v1\models-v5\Zidane-gloves-thumb-uv-repair.glb")),
-        ("Gloves v5, paint only", "Same glove paint on the stock UVs", x(r"experiments\stock-zidane-hd-v1\models-v5\Zidane-texture-only.glb")),
-        ("Belt v53d", "Belt repaint with the native mask", x(r"experiments\stock-zidane-hd-v1\belt-v53-native-mask\d\Zidane-v53d-native-belt.glb")),
-        ("Hair v6j", "Hair seam cleanup; splits the head into 3 pieces", x(r"experiments\zidane-hair-reference-v6\models\Zidane-hair-seam-cleanup-v6j.glb")),
-    ]
-    .into_iter()
-    .filter(|k| k.2.exists())
-    .map(|(label, about, path)| Known { label, about, path })
-    .collect()
+    let path = crate::project::get().stock.clone();
+    if path.is_file() { vec![Known { label: "Project stock", about: "The project reference model", path }] } else { vec![] }
 }
 
 pub fn label_for(path: &Path, known: &[Known]) -> String {

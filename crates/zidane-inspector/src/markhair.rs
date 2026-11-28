@@ -697,12 +697,12 @@ impl Mark {
                 }
                 if ui.add_enabled(n > 0, egui::Button::new("Save strokes...")).on_hover_text("Write strokes.json for the hair tool. Save request also puts it in the request folder").clicked() {
                     let stem = d.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
-                    if let Some(p) = rfd::FileDialog::new().set_directory(Path::new(requestcmd::MODDING).join("exports")).set_file_name(format!("{stem}-strokes.json")).add_filter("Comb strokes", &["json"]).save_file() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(crate::project::get().exports.clone()).set_file_name(format!("{stem}-strokes.json")).add_filter("Comb strokes", &["json"]).save_file() {
                         self.save_strokes(d, &p);
                     }
                 }
                 if ui.button("Load strokes...").on_hover_text("Open a strokes.json made earlier").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_directory(requestcmd::MODDING).add_filter("Comb strokes", &["json"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(&crate::project::get().root).add_filter("Comb strokes", &["json"]).pick_file() {
                         self.load_strokes(d, &p);
                     }
                 }
@@ -714,7 +714,7 @@ impl Mark {
                     self.hair.flow_on = !self.hair.flow_on;
                 }
                 if ui.button("Load flow...").on_hover_text("Open the flow.json that gaw hair wrote in its output folder: the flow the hair tool actually used").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_directory(requestcmd::MODDING).add_filter("Hair flow", &["json"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(&crate::project::get().root).add_filter("Hair flow", &["json"]).pick_file() {
                         self.flow_load(d, &p);
                     }
                 }
@@ -734,7 +734,7 @@ impl Mark {
         theme::card(ui, "Defects", |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui.button("Load defects...").on_hover_text("Open the defects.json that gaw defects wrote").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().set_directory(requestcmd::MODDING).add_filter("Defects", &["json"]).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().set_directory(&crate::project::get().root).add_filter("Defects", &["json"]).pick_file() {
                         self.defects_load(d, &p);
                     }
                 }

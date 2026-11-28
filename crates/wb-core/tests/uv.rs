@@ -1,37 +1,35 @@
 //! UV checks against the kit's published figures (NOTES.md, guides legend), on stock Zidane.
-use std::path::Path;
+mod support;
+use support::fixture;
 use wb_core::analysis::Parts;
 use wb_core::{uv, Model};
 
-const STOCK: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\exports\Zidane-idle.glb";
-const PARTS: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\experiments\zidane-uv-kit-claude-v1\parts";
-
-fn stock() -> Option<Model> {
-    Path::new(STOCK).exists().then(|| Model::open(Path::new(STOCK)).unwrap())
+fn stock() -> Model {
+    Model::open(&fixture("zidane_stock")).unwrap()
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn islands_match_the_kit() {
-    let Some(m) = stock() else { return };
+    let m = stock();
     let t = uv::analyze(&m.meshes[0]);
     assert_eq!(t.islands, 28);
     assert_eq!(t.dup_of.iter().filter(|d| d.is_some()).count(), 11);
     assert_eq!(t.island_sizes()[7], 128, "waist island");
-    if Path::new(PARTS).exists() {
-        let p = Parts::load(Path::new(PARTS)).unwrap();
-        for mi in 0..m.meshes.len() {
-            let t = uv::analyze(&m.meshes[mi]);
-            let l = p.island_labels(&m.atlas_name(mi), &t.island_sizes()).expect("labels match the stock islands");
-            if mi == 0 {
-                assert!(l[7].starts_with("waist"), "{}", l[7]);
-            }
+    let p = Parts::load(&fixture("zidane_parts")).unwrap();
+    for mi in 0..m.meshes.len() {
+        let t = uv::analyze(&m.meshes[mi]);
+        let l = p.island_labels(&m.atlas_name(mi), &t.island_sizes()).expect("labels match the stock islands");
+        if mi == 0 {
+            assert!(l[7].starts_with("waist"), "{}", l[7]);
         }
     }
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn waist_density_and_overlap_match_the_kit() {
-    let Some(m) = stock() else { return };
+    let m = stock();
     let mesh = &m.meshes[0];
     let t = uv::analyze(mesh);
     let d = uv::density(mesh, 4096);
@@ -52,9 +50,10 @@ fn waist_density_and_overlap_match_the_kit() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn touch_finds_both_gloves() {
-    let (Some(m), true) = (stock(), Path::new(PARTS).exists()) else { return };
-    let p = Parts::load(Path::new(PARTS)).unwrap();
+    let m = stock();
+    let p = Parts::load(&fixture("zidane_parts")).unwrap();
     let g = p.id_by_name("gloves").unwrap();
     let pt = uv::part_texels(&m, 0, &p);
     let touched: Vec<usize> = (0..pt.len()).filter(|&t| pt[t].iter().any(|e| e.0 == g)).collect();

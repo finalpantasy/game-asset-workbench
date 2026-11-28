@@ -1,21 +1,16 @@
 //! The Vivi 4K re-layout (experiments/vivi-uv-4k-v1) against the stock export.
-use std::path::Path;
+mod support;
+use support::fixture;
 use wb_core::{relayout, Model};
 
-const STOCK: &str = "../../../exports/Vivi-idle.glb";
-const NEW: &str = "../../../experiments/vivi-uv-4k-v1/Vivi-uv4k-v1.glb";
-
-fn files() -> Option<(Model, Model)> {
-    if !Path::new(STOCK).exists() || !Path::new(NEW).exists() {
-        eprintln!("skipped: Vivi files missing");
-        return None;
-    }
-    Some((Model::open(Path::new(STOCK)).unwrap(), Model::open(Path::new(NEW)).unwrap()))
+fn open(key: &str) -> Model {
+    Model::open(&fixture(key)).unwrap()
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn vivi_relayout_is_unique_and_looks_the_same() {
-    let Some((a, b)) = files() else { return };
+    let (a, b) = (open("vivi_stock"), open("vivi_relayout"));
     let c = relayout::check(&a, &b, &[0.0, 140.0, 270.0], 400);
     assert!(c.same_skeleton && c.same_clips && c.same_triangles());
     for m in &c.meshes {
@@ -31,8 +26,9 @@ fn vivi_relayout_is_unique_and_looks_the_same() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn a_file_against_itself_passes_but_is_not_unique_when_stock_shares() {
-    let Some((a, _)) = files() else { return };
+    let a = open("vivi_stock");
     let c = relayout::check(&a, &a, &[0.0], 200);
     assert!(c.looks_same() && c.same_triangles());
     assert!(c.views[0].mean_diff == 0.0);

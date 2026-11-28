@@ -15,6 +15,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 ## What it does
 
 - **Compare**: put an original model and a candidate side by side. Changed triangles turn magenta, dead triangles turn red, and a panel lists changed pixels per texture and per model part. Parts the candidate leaves alone get a green "Untouched" tag.
+- **Review candidate**: in Compare, see whether the latest request for A still holds on B, select a saved close-up for both models, and export B to an empty folder with FBX readback. The readback checks the exported file; FFIX behavior needs a private game run.
 - **Inspect**: check one file. Click a part and see where it sits on the texture, how many triangles show the same pixels (so you know what a brush stroke will also paint), how dense the pixels are, and which parts mirror, stack or fold onto each other.
 - **Safe swap**: drop a painted PNG into a copy of a GLB. The tool proves that only that texture changed (every other byte block, the JSON and every mesh match) and never overwrites a file.
 - **Mark & fix**: mark what is wrong on the model or the texture, then either write a request an AI assistant can read (screenshot, masks, marked triangles by part) or make a rough edit yourself with shape and paint brushes and save it as a new file with the checks run for you.
@@ -52,7 +53,13 @@ cargo build --release
 
 The program is `target/release/gaw` (`.exe` on Windows). The first build downloads the libraries (egui, wgpu, image, rfd, spade) and takes a few minutes. A second small program, `zidane-inspector`, is the old name: it runs `gaw` from the same folder with the same arguments. The crate folder is still `crates/zidane-inspector`.
 
-Run `cargo test --release` for the tests. Tests that need a local FF9 export skip themselves when the file is missing.
+Run `cargo test --release` for the portable suite. Cargo lists private FFIX tests as ignored. To run them, copy [the fixture manifest example](docs/ffix-fixtures.example.json) outside the repository, fill in your local paths, and set `GAW_FFIX_FIXTURES` to the manifest's absolute path. Relative asset paths resolve from the manifest's folder.
+
+Run `cargo test --release --workspace -- --ignored` for all private tests, or `cargo test --release -p wb-core --test relayout -- --ignored` for the Vivi checks. An explicitly requested test fails if a required fixture is missing.
+
+Use the [crate check](tools/prop_portability/README.md) to test a Windows build without game files.
+
+For a redistributable build, run `python tools/build_release.py` with dependencies already cached. It remaps the builder's home and source paths, writes to `target/redistributable` by default, and stops its owned build after ten minutes; rerunning reuses completed dependency artifacts.
 
 ## Quick start
 
@@ -126,22 +133,24 @@ It writes the new GLB and sheets, plus a labeled pattern sheet with numbered sea
 
 In the author's runs on Final Fantasy IX characters, Vivi's 67 pieces and 100 seams took 5.3 s at 4096 px, and texels shown on two surfaces went from 623,097 to 0 on the body sheet. Zidane took 8.6 s. Render difference against stock stayed under 2.3 of 255 at the worst of four views.
 
-## Expects a local FF9 export
+## Character projects
 
-Several defaults point at a local FF9 modding folder. Nothing here changes what the code does with them, but on another machine you must pass your own paths or the matching feature will not find its files.
+Select an existing folder with `gaw --project DIR`, or set `GAW_PROJECT`; all commands accept the flag, and child checks inherit the selection. Run `gaw project --project DIR --json` to inspect the resolved paths.
 
-| Where | Hard-coded default |
-|---|---|
-| `crates/zidane-inspector/src/main.rs` | `STOCK`: a stock Zidane export under `...\FINAL FANTASY IX\Modding\exports\`, used when a command gets no file. `KIT_PARTS`: the UV kit's part maps under `...\Modding\experiments\zidane-uv-kit-claude-v1\parts` (override with `--parts DIR`) |
-| `crates/zidane-inspector/src/doc.rs` | The Compare pickers list seven known candidate GLBs under `...\Modding\experiments\` |
-| `crates/zidane-inspector/src/requestcmd.rs` | `REQUESTS_DIR` (`...\Modding\workbench\requests`), `MODDING`, and the goldens folder `...\Modding\experiments\goldens\zidane` |
-| `crates/zidane-inspector/src/swapjob.rs` | `GAME_ROOT`, the installed game folder. Safe swap refuses to write into it unless the path is under `Modding` |
-| `crates/zidane-inspector/src/relayoutjob.rs` | Blender is searched for under `C:\Program Files\Blender Foundation` |
-| `crates/wb-core/src/edit.rs`, `crates/wb-core/tests/*.rs` | Test fixtures under the same Modding folder. Each test skips when its file is missing |
+The default reference is `DIR/stock.glb`, with requests, saved views, and edit outputs beneath the same project; create `DIR/exports` before saving a model. An optional `DIR/gaw-project.json` can set `stock`, `parts`, `goldens`, and `game_root` using paths relative to DIR:
 
-The part names (belt band, jabot ribbon, gloves, and so on) come from a UV kit of part-ID maps that is **not** included, because it is derived from game textures. Without it, part tables fall back to numbers or bone names. Mark & fix's "Save as" refuses paths outside the hard-coded `Modding` folder, and "Save request" writes to the hard-coded requests folder unless you pass `--requests-dir DIR`.
+```json
+{
+  "stock": "models/hero.glb",
+  "parts": "parts",
+  "goldens": "approved",
+  "game_root": "../private-game"
+}
+```
 
-The cleanest fix for a second game or a second machine is to move these constants into a config file. That is the first item on the to-do list.
+Edit saves refuse existing files and paths outside the project, including directory aliases. Output checks protect the configured game installation and detect FFIX installations by their `FF9.exe` or `x64/FF9.exe`, with `Modding` allowed. The source package includes no game models or part maps.
+
+See [the project reference](skills/gaw/references/project.md) for precedence, output paths, and incomplete visual-check status, and [the layout reference](skills/gaw/references/layout.md) for the Blender requirement and bundled script.
 
 ## Limits and what is untested
 
@@ -158,7 +167,7 @@ The cleanest fix for a second game or a second machine is to move these constant
 
 ## Status and contributing
 
-This is a working tool from an active modding project, published as it is. Issues and pull requests are welcome, especially for moving the hard-coded paths into a config file, running on Linux and macOS, and testing other characters. Please keep game data out of pull requests: no GLB, FBX or game PNG files. The `.gitignore` blocks the common ones.
+This is a working tool from an active modding project, published as it is. Issues and pull requests are welcome, especially for running on Linux and macOS and testing other characters. Please keep game data out of pull requests: no GLB, FBX or game PNG files. The `.gitignore` blocks the common ones.
 
 ## Layout
 

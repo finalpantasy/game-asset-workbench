@@ -675,11 +675,10 @@ mod tests {
     /// rigkit's number for the worst stock triangle in walk equals the same triangle measured with
     /// wb-core's own skinner, so the two code paths agree on a real model.
     #[test]
+    #[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
     fn worst_stock_triangle_matches_wb_cores_own_skinning() {
-        let path = Path::new(crate::STOCK);
-        if !path.exists() {
-            return;
-        }
+        let fixture = crate::test_fixtures::fixture("zidane_stock");
+        let path = fixture.as_path();
         let stock = Model::open(path).unwrap();
         let set = Settings { clips: Some(vec!["walk".into()]), steps: Some(19), top: 3, min_edge: None, all_meshes: false };
         let (run, ins, _) = run(path, path, &set, &stock, &stock).unwrap();

@@ -3,8 +3,6 @@ use std::path::{Path, PathBuf};
 use wb_core::analysis::Parts;
 use wb_core::{diff, image_textures, swap, Model};
 
-pub const GAME_ROOT: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX";
-
 pub struct Outcome {
     pub image: String,
     pub old_size: [usize; 2],
@@ -30,23 +28,9 @@ pub struct Outcome {
 /// Where the new file may go: not over the input, not over an existing file,
 /// and not into the installed game (only under `Modding`).
 pub fn check_out(input: &Path, out: &Path) -> Result<PathBuf, String> {
-    if out.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() != Some("glb") {
-        return Err("the new file must end in .glb".into());
-    }
-    if out.exists() {
-        return Err(format!("{} already exists; pick a new name (files are never overwritten)", out.display()));
-    }
-    let dir = out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
-    let dir = PathBuf::from(dir.to_string_lossy().trim_start_matches(r"\\?\"));
-    let full = dir.join(out.file_name().ok_or("no file name")?);
-    if input.canonicalize().map(|i| i == full).unwrap_or(false) {
+    let full = crate::project::get().check_new_glb(out, false)?;
+    if input.canonicalize().map(|p| p == full).unwrap_or(false) {
         return Err("the new file cannot replace the input".into());
-    }
-    let low = |p: &Path| p.to_string_lossy().trim_start_matches(r"\\?\").to_ascii_lowercase();
-    let (f, root) = (low(&full), GAME_ROOT.to_ascii_lowercase());
-    if f.starts_with(&root) && !f.starts_with(&format!("{root}\\modding\\")) {
-        return Err("the new file would land in the installed game; save it under Modding instead".into());
     }
     Ok(full)
 }

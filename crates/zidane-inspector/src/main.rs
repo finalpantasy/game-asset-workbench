@@ -1,5 +1,10 @@
 //! gaw: command line and window. Inputs are opened read-only.
 mod app;
+mod reviewjob;
+mod project;
+#[cfg(test)]
+#[path = "../../wb-core/tests/support/mod.rs"]
+mod test_fixtures;
 mod bakejob;
 mod doc;
 mod patternjob;
@@ -30,9 +35,6 @@ use wb_core::analysis::{self, Parts};
 use wb_core::render::{self, Camera};
 use wb_core::{image_textures, model_textures, Model};
 
-pub const STOCK: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\exports\Zidane-idle.glb";
-pub const KIT_PARTS: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\experiments\zidane-uv-kit-claude-v1\parts";
-
 const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open a character export (GLB) read-only
 
   gaw [view] [file.glb] [--parts DIR] [--part NAME] [--screenshot out.png]
@@ -41,8 +43,12 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       --size field|battle|close, --advanced, --changes, --dead, --tol N.
       Checks: --click-model X,Y clicks the model view once (fractions of the view);
       --screenshot saves the window when loading is done and closes it.
+      --review-export DIR runs FBX readback on the Compare candidate (B) and shows its result in Review candidate.
       Mark & fix page: --page mark [--mark-script FILE] runs scripted marks, strokes and saves
       (one command per line, see workbench/README.md) and --requests-dir DIR saves requests there.
+  gaw project [--json]
+      Reports resolved project paths. All commands accept --project DIR (or GAW_PROJECT).
+      Optional DIR/gaw-project.json: stock, parts, goldens, game_root; paths are relative to DIR.
   gaw compare a.glb b.glb [--tol N] [--json]
       What changed from A to B: pixels per texture (and per kit part), meshes, skeleton, clips.
   gaw report [file.glb] [--json] [--coverage SIZE]
@@ -127,8 +133,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 
 file.glb defaults to the stock export; --parts defaults to the UV kit's parts folder.";
 
-const VALUE_OPTS: [&str; 30] = [
-    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region",
+const VALUE_OPTS: [&str; 31] = [
+    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export",
     "--texture", "--image", "--png", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
     "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
 ];
@@ -166,21 +172,26 @@ impl Args {
         out
     }
     pub fn file(&self) -> PathBuf {
-        self.positionals().into_iter().next().unwrap_or_else(|| PathBuf::from(STOCK))
+        self.positionals().into_iter().next().unwrap_or_else(|| project::get().stock.clone())
     }
     pub fn tol(&self) -> Result<u8, String> {
         self.opt("--tol").map(|s| s.parse::<u8>().map_err(|e| format!("--tol: {e}"))).transpose().map(|t| t.unwrap_or(0))
     }
     pub fn parts_dir(&self) -> PathBuf {
-        PathBuf::from(self.opt("--parts").unwrap_or(KIT_PARTS))
+        self.opt("--parts").map(PathBuf::from).unwrap_or_else(|| project::get().parts.clone())
     }
 }
 
 fn main() {
-    let all: Vec<String> = std::env::args().skip(1).collect();
+    let mut all: Vec<String> = std::env::args().skip(1).collect();
+    if let Err(error) = project::initialize(&mut all) {
+        eprintln!("error: {error}");
+        std::process::exit(2);
+    }
     let (cmd, rest) = match all.first().map(String::as_str) {
         Some(c @ ("report" | "roundtrip" | "render" | "compare" | "uv" | "swap" | "relayout" | "pattern" | "view" | "help" | "-h" | "--help")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("shells" | "strap-sweep" | "strap-rebuild" | "strap-check" | "line-repaint" | "boundary-check" | "paint-fix")) => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ "project") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "bake") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "hair") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "judge") => (c.to_owned(), all[1..].to_vec()),
@@ -213,7 +224,12 @@ fn main() {
         std::process::exit(2);
     }
     let args = Args(rest);
-    let result = match cmd.as_str() {
+    let result = (|| -> Result<(), String> {
+        // Every output option retains installed-game protection, including command-specific tools.
+        for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export"] {
+            if let Some(output) = args.opt(key) { project::get().ensure_not_game(Path::new(output))?; }
+        }
+        match cmd.as_str() {
         "report" => report(&args),
         "compare" => compare_cmd(&args),
         "uv" => uv_cmd(&args),
@@ -243,6 +259,12 @@ fn main() {
         "boundary-check" => boundarycmd::check_cmd(&args),
         "paint-fix" => boundarycmd::fix_cmd(&args),
         "view" => app::run(&args),
+        "project" => {
+            let mut paths = project::get().json();
+            paths["relayout_script"] = json!(relayoutjob::script());
+            println!("{}", serde_json::to_string_pretty(&paths).unwrap());
+            Ok(())
+        },
         _ => {
             println!("{USAGE}");
             println!("{}", haircmd::HAIR_USAGE);
@@ -259,7 +281,8 @@ fn main() {
         println!("{}", rkdeform::RKDEFORM_USAGE);
             Ok(())
         }
-    };
+    }
+    })();
     if let Err(e) = result {
         eprintln!("error: {e}");
         std::process::exit(1);
@@ -412,12 +435,10 @@ fn uv_cmd(args: &Args) -> Result<(), String> {
 fn roundtrip(args: &Args) -> Result<(), String> {
     let path = args.file();
     let out = PathBuf::from(args.opt("--out").ok_or("roundtrip needs --out")?);
-    if out.canonicalize().ok().is_some() && out.canonicalize().ok() == path.canonicalize().ok() {
-        return Err("--out is the input file; inputs are never written".into());
-    }
+    let out = project::get().check_new_glb(&out, false)?;
     let input = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let written = wb_core::glb::Glb::parse(&input)?.to_bytes();
-    std::fs::write(&out, &written).map_err(|e| format!("{}: {e}", out.display()))?;
+    project::write_new(&out, &written)?;
     let back = std::fs::read(&out).map_err(|e| e.to_string())?;
     if back == input {
         println!("identical: {} bytes, {} written to {}", input.len(), back.len(), out.display());
@@ -542,7 +563,7 @@ fn swap_cmd(args: &Args) -> Result<(), String> {
     let png = std::fs::read(&png_path).map_err(|e| format!("{}: {e}", png_path.display()))?;
     let parts = Parts::load(&args.parts_dir()).ok();
     let (o, _) = swapjob::run(&model, image, &png, parts.as_ref())?;
-    std::fs::write(&out, &o.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    project::write_new(&out, &o.bytes)?;
     if args.flag("--json") {
         let r = json!({
             "input": input.display().to_string(), "png": png_path.display().to_string(), "out": out.display().to_string(),

@@ -30,3 +30,5 @@ Commands: `compare`, `report`, `uv`, `swap`, `roundtrip`, `render`, and the wind
 ## The window
 
 `gaw` (no arguments) opens Compare. `gaw view --page compare|inspect|swap|mark ...` opens a page with files and part preselected. `--screenshot out.png` saves the window and exits. Windows are for people and for screenshots on a hidden desktop. When a command can answer, use the command.
+
+`roundtrip --out NEW.glb` now refuses existing outputs, including names created between validation and the write. It also applies installed-game destination protection. Use a new file name.

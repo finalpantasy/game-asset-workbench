@@ -928,16 +928,17 @@ pub fn group_positions_of(topo: &Topo, other: &Model) -> Option<Vec<V3>> {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_fixtures;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn stock() -> Option<Model> {
-        Model::open(std::path::Path::new(r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\exports\Zidane-idle.glb")).ok()
-    }
-
     #[test]
+    #[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
     fn weld_mirror_and_write() {
-        let Some(m) = stock() else { return };
+        let m = Model::open(&test_fixtures::fixture("zidane_stock")).unwrap();
         let t = Topo::build(&m);
         assert!(t.groups() > 1000 && t.groups() < m.meshes.iter().map(|x| x.pos.len()).sum::<usize>());
         let mirrored = t.mirror_tri.iter().filter(|&&x| x != NONE).count();

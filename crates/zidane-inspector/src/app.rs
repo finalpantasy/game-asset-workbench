@@ -1,5 +1,6 @@
 //! The window: a nav rail, the Compare and Inspect pages, a status bar with hints.
 use crate::doc::{self, DiffView, Doc, Known, Msg, Slot};
+use crate::reviewjob::{self, Check as ReviewCheck, ExportReview, Review};
 use crate::theme::{self, card, kv, num, pct, pill, segmented};
 use crate::viewport::{hover_tag, Draw, Size, ViewOpts, Viewport};
 use crate::Args;
@@ -89,6 +90,9 @@ struct App {
     diff: Option<Arc<DiffView>>,
     diff_running: bool,
     tol: u8,
+    review: Option<Review>,
+    review_export: Option<(Arc<Doc>, Receiver<Result<ExportReview, String>>)>,
+    review_auto: Option<PathBuf>,
 
     cam: Camera,
     reframe: Option<f32>,
@@ -185,10 +189,14 @@ pub fn run(args: &Args) -> Result<(), String> {
         }
         None => None,
     };
-    let baseline = known.iter().find(|k| k.label == "Finish v29").or_else(|| known.first()).map(|k| k.path.clone()).unwrap_or_else(|| PathBuf::from(crate::STOCK));
+    let baseline = known.iter().find(|k| k.label == "Finish v29").or_else(|| known.first()).map(|k| k.path.clone()).unwrap_or_else(|| crate::project::get().stock.clone());
     let a_path = args.opt("--a").map(PathBuf::from).unwrap_or(baseline);
     let b_path = args.opt("--b").map(PathBuf::from);
-    let inspect_path = positional.unwrap_or_else(|| PathBuf::from(crate::STOCK));
+    let review_auto = args.opt("--review-export").map(PathBuf::from);
+    if review_auto.is_some() && (page != Page::Compare || b_path.is_none()) {
+        return Err("--review-export needs a Compare candidate passed with --b".into());
+    }
+    let inspect_path = positional.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
     let app = App {
         page,
@@ -206,6 +214,9 @@ pub fn run(args: &Args) -> Result<(), String> {
         diff: None,
         diff_running: false,
         tol: args.tol()?,
+        review: None,
+        review_export: None,
+        review_auto,
         cam: Camera { yaw: FRONT, pitch: 0.0, dist: 3.0, target: [0.0; 3], fov_y: 0.5, ortho: false, ortho_half: 1.0 },
         reframe: Some(FRONT),
         view: ViewOpts { size, field_px: FIELD_PX, battle_px: BATTLE_PX, filter: Filter::Smooth, actual: false },
@@ -268,7 +279,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         mark: markpage::Mark::from_args(args)?,
     };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 940.0]).with_min_inner_size([1100.0, 640.0]).with_title("Game Asset Workbench"),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 940.0]).with_min_inner_size([1100.0, 640.0]).with_title("GAW — Game Asset Workshop"),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
@@ -506,8 +517,8 @@ impl App {
     fn rail(&mut self, ctx: &egui::Context) {
         egui::SidePanel::left("rail").exact_width(92.0).resizable(false).frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(8, 14))).show(ctx, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("ZW").family(FontFamily::Name("strong".into())).size(22.0).color(theme::GOLD));
-                ui.label(RichText::new("Workbench").size(11.0).color(theme::FAINT));
+                ui.label(RichText::new("GAW").family(FontFamily::Name("strong".into())).size(22.0).color(theme::GOLD));
+                ui.label(RichText::new("Workshop").size(11.0).color(theme::FAINT));
             });
             ui.add_space(18.0);
             let items: [(Option<Page>, &str, &str, &str); 5] = [
@@ -1033,6 +1044,111 @@ impl App {
         }
     }
 
+    fn start_review_export(&mut self, ctx: &egui::Context, candidate: Arc<Doc>, directory: PathBuf) {
+        if self.review_export.is_some() || self.relayout_running || self.swap_running || self.mark.busy() {
+            return;
+        }
+        if let Some(review) = &mut self.review {
+            review.export = None;
+        }
+        let (tx, rx) = channel();
+        let worker_candidate = candidate.clone();
+        let repaint = ctx.clone();
+        std::thread::spawn(move || {
+            let result = reviewjob::run_export(&worker_candidate, &directory);
+            let _ = tx.send(result);
+            repaint.request_repaint();
+        });
+        self.review_export = Some((candidate, rx));
+    }
+
+    fn review_candidate(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, a: &Arc<Doc>, b: &Arc<Doc>) {
+        if self.review.as_ref().is_none_or(|review| !review.matches(a, b)) {
+            self.review = Some(Review::new(a.clone(), b.clone()));
+        }
+        if let Some((candidate, worker)) = &self.review_export {
+            let result = match worker.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("The export worker stopped.".into())),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(result) = result {
+                if let Some(review) = self.review.as_mut().filter(|_| Arc::ptr_eq(candidate, b)) {
+                    review.export = Some(result);
+                }
+                self.review_export = None;
+            }
+        }
+        let can_start_export = self.review_export.is_none() && !self.relayout_running && !self.swap_running && !self.mark.busy();
+        if can_start_export {
+            if let Some(directory) = self.review_auto.take() {
+                self.start_review_export(ctx, b.clone(), directory);
+            }
+        }
+        let mut choose_view = None;
+        let mut choose_export = false;
+        let review = self.review.as_mut().unwrap();
+        let busy = self.review_export.is_some();
+        egui::CollapsingHeader::new(RichText::new("Review candidate").strong()).default_open(true).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Locked points").strong());
+                if ui.small_button("Refresh").on_hover_text("Reload saved requests and close-ups").clicked() {
+                    review.refresh_marks();
+                }
+            });
+            let (message, color) = match &review.locks {
+                ReviewCheck::Missing(message) => (message, theme::WEAK),
+                ReviewCheck::Passed(message) => (message, theme::GREEN),
+                ReviewCheck::Failed(message) => (message, theme::RED),
+            };
+            ui.label(RichText::new(message).color(color));
+            ui.add_space(5.0);
+            ui.label(RichText::new("Saved close-ups").strong());
+            if review.views.is_empty() {
+                ui.label(RichText::new("Save a view in Mark & Fix, then refresh here.").color(theme::WEAK));
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for view in &review.views {
+                        if ui.small_button(view.name.as_str()).on_hover_text("Show this camera and pose for both models").clicked() {
+                            choose_view = Some(view.clone());
+                        }
+                    }
+                });
+            }
+            ui.add_space(5.0);
+            ui.label(RichText::new("FBX export check").strong());
+            if busy {
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Checking the FBX export…"); });
+            } else {
+                match &review.export {
+                    Some(Ok(export)) => {
+                        ui.label(RichText::new(format!("Readback passed · {} views · {:.3}% pixels over limit", export.views, export.worst_fraction * 100.0)).color(theme::GREEN));
+                        ui.add(egui::Label::new(RichText::new(export.directory.display().to_string()).color(theme::WEAK)).truncate()).on_hover_text(export.directory.display().to_string());
+                        ui.label(RichText::new("This checks the exported file. Verify gameplay in a private game copy.").color(theme::WEAK));
+                    }
+                    Some(Err(error)) => { ui.label(RichText::new(error).color(theme::RED)); }
+                    None => { ui.label(RichText::new("Choose an empty folder to run export and readback.").color(theme::WEAK)); }
+                }
+                if ui.add_enabled(can_start_export, egui::Button::new("Export and check…")).clicked() {
+                    choose_export = true;
+                }
+            }
+        });
+        if let Some(view) = choose_view {
+            self.cam = view.cam;
+            self.reframe = None;
+            self.view.size = Size::Close;
+            self.clip = view.clip;
+            self.time = view.time;
+            self.playing = false;
+        }
+        if choose_export {
+            if let Some(directory) = rfd::FileDialog::new().set_title("Choose an empty review export folder").pick_folder() {
+                self.start_review_export(ctx, b.clone(), directory);
+            }
+        }
+    }
+
     fn changes_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(RichText::new("What changed").family(FontFamily::Name("strong".into())).size(19.0));
         ui.add_space(4.0);
@@ -1042,7 +1158,7 @@ impl App {
             });
             return;
         };
-        let Some(v) = self.diff.clone() else {
+        let Some(v) = self.diff.clone().filter(|view| view.matches(&a, &b, self.tol)) else {
             card(ui, "", |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().color(theme::GOLD));
@@ -1069,6 +1185,7 @@ impl App {
             ui.label(RichText::new(line).strong().size(15.5));
             ui.label(RichText::new(format!("{} pixels changed in all.", num(d.changed_pixels()))).color(theme::WEAK));
         });
+        self.review_candidate(ui, ctx, &a, &b);
         // Size warning.
         if d.textures.iter().any(|t| t.resized) {
             card(ui, "", |ui| {
@@ -1709,12 +1826,20 @@ impl App {
                 let c = &r.checks;
                 if c.passed() {
                     pill(ui, "Checked: unique layout, looks the same", theme::GREEN)
-                        .on_hover_text("Same skeleton, clips and triangles; no texel shows on two surfaces; renders from four sides match the original.");
+                        .on_hover_text("Skeleton, clips, and geometry match. Shared texels and four render views passed their limits.");
                 } else {
                     pill(ui, "Checks failed", theme::RED);
                 }
                 ui.add_space(4.0);
                 egui::Grid::new("relayout-kv").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                    if !c.same_geometry() {
+                        let changed: Vec<_> = c.meshes.iter().filter(|mesh| !mesh.same_geometry).map(|mesh| mesh.name.as_str()).collect();
+                        let mut detail = format!("{} → {} meshes", c.mesh_counts[0], c.mesh_counts[1]);
+                        if !changed.is_empty() {
+                            detail.push_str(&format!("; changed: {}", changed.join(", ")));
+                        }
+                        kv(ui, "Geometry changed", RichText::new(detail).color(theme::RED));
+                    }
                     for m in &c.meshes {
                         let name = texture_title(m.image.trim_end_matches(".png"));
                         let gain = m.density_median[1] / m.density_median[0].max(1e-3);
@@ -2017,7 +2142,7 @@ impl App {
                         dlg = dlg.set_directory(d);
                     }
                     if let Some(p) = dlg.save_file() {
-                        match crate::swapjob::check_out(&r.base.path, &p).and_then(|full| std::fs::write(&full, &o.bytes).map(|_| full).map_err(|e| e.to_string())) {
+                        match crate::swapjob::check_out(&r.base.path, &p).and_then(|full| crate::project::write_new(&full, &o.bytes).map(|_| full)) {
                             Ok(full) => self.swap_saved = Some(full),
                             Err(e) => self.error = Some(format!("Not saved: {e}")),
                         }
@@ -2031,7 +2156,7 @@ impl App {
         let Some(out) = self.screenshot.clone() else { return };
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none()));
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_export.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none()));
         if busy {
             self.settled = 0;
         } else {
@@ -2057,8 +2182,18 @@ impl App {
             } else {
                 println!("selection {:?}", self.selection);
             }
+            if self.page == Page::Compare {
+                if let Some(review) = &self.review {
+                    let locks = match &review.locks { ReviewCheck::Missing(_) => "missing", ReviewCheck::Passed(_) => "passed", ReviewCheck::Failed(_) => "failed" };
+                    let export = match &review.export { None => "not run", Some(Ok(_)) => "passed", Some(Err(_)) => "failed" };
+                    let views: Vec<_> = review.views.iter().map(|view| view.name.as_str()).collect();
+                    println!("review: locks {locks}; saved close-ups {}; export {export}", views.join(", "));
+                }
+            }
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if self.frames > 6000 && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
+        } else if self.frames > 6000 && self.review_export.is_none()
+            && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))
+            && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
             // Mark & fix may be running the checks (judge takes minutes; they stop themselves), and
             // once they finish the screenshot needs a few frames to arrive.
             eprintln!("no screenshot after {} frames", self.frames);

@@ -17,7 +17,7 @@ Choose flags by goal (exact flags in `gaw help`):
 - `--keep-stock` / `--keep-blink`: pin boxes the game reads at fixed texels (FF9 blink). See `references/ff9.md`.
 - `--guide-size N` changes only the guide and ID maps, not the layout.
 
-Checks to read in `checks.json`: `passed`, same skeleton, clips and triangles, `unique` (no shared texels except planned kept boxes), `looks_same` (render difference under 6 of 255 mean and at most 1% of pixels over 24). The Vivi and Zidane runs passed at 4096 with render difference around 2 of 255.
+Checks to read in `checks.json`: `passed`, same skeleton, clips and geometry, `unique` (no shared texels except planned kept boxes), `looks_same` (render difference under 6 of 255 mean and at most 1% of pixels over 24). Geometry checks mesh count, mesh names in order, and each mesh's triangle corner positions and winding. UV seams may split vertices or reorder triangles. The Vivi and Zidane runs passed at 4096 with render difference around 2 of 255.
 
 Gotchas:
 
@@ -26,7 +26,7 @@ Gotchas:
 - One density for every sheet means a sheet with few pieces stays partly empty. That is expected.
 - The head and hands get a density boost (default 1.5 and 1.75), so body density drops a few percent.
 - Overlay meshes (battle-only weapons) must be in the input GLB, or the importer adds them back with stock UVs and they sample the wrong texels. Export with overlays first (`references/ff9.md`).
-- `relayout STOCK --check CAND` compares to stock; a candidate that differs in clips or meshes (overlays, extra `stand` clip) fails "clips" or "triangles" for that reason alone. Check against the stock that has the same meshes.
+- `relayout STOCK --check CAND` fails if clips or geometry differ. Compare against the stock export that includes the same meshes and overlays.
 
 ## relayout (Blender, minutes)
 
@@ -43,3 +43,5 @@ Steps, in order, each into its own new folder: `guide` (render views with ID and
 - `bake --step roundtrip` on stock is the quality floor: it bakes stock views onto a blanked atlas and measures the error. Eyes and brows stay soft.
 - The atlas must be blanked before a round-trip test, or stock colors leak into the "baked" result.
 - Brightness: FF9's field shader multiplies texture by vertex color times 2. Output no `COLOR_0`; if one is needed, 0.5 grey with alpha 1.0. See `references/ff9.md`.
+
+A packaged executable looks for `tools/uv_relayout.py` beside itself before using the source-checkout fallback. `gaw project --json` includes the resolved `relayout_script` path. Blender itself is still required for `relayout`; `pattern` remains built in.

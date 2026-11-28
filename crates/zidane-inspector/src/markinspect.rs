@@ -414,7 +414,7 @@ impl Mark {
                     self.lock_op("unlock-all");
                 }
                 if ui.add_enabled(n > 0, egui::Button::new("Check a file...")).on_hover_text("Open an edited or AI-fixed GLB of this model and show which locked places moved (red)").clicked() {
-                    if let Some(p) = rfd::FileDialog::new().add_filter("GLB", &["glb"]).set_directory(requestcmd::MODDING).pick_file() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("GLB", &["glb"]).set_directory(&crate::project::get().root).pick_file() {
                         self.check_locks(&p);
                     }
                 }

@@ -34,7 +34,7 @@ fn file_args(args: &Args) -> Vec<PathBuf> {
 
 /// First file argument, or the stock export.
 fn file_arg(args: &Args) -> PathBuf {
-    file_args(args).into_iter().next().unwrap_or_else(|| PathBuf::from(crate::STOCK))
+    file_args(args).into_iter().next().unwrap_or_else(|| crate::project::get().stock.clone())
 }
 
 fn num<T: std::str::FromStr>(args: &Args, k: &str, default: T) -> Result<T, String>

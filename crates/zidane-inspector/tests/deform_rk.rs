@@ -1,21 +1,20 @@
 //! `gaw deform` end to end: runs the built program on the stock export (offline, no window).
 
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
-fn stock() -> Option<PathBuf> {
-    let p = PathBuf::from(r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\exports\Zidane-idle.glb");
-    p.exists().then_some(p)
-}
+#[path = "../../wb-core/tests/support/mod.rs"]
+mod test_fixtures;
 
 fn gaw(args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_gaw")).args(args).output().expect("run gaw")
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn stock_against_itself_has_no_difference() {
-    let Some(s) = stock() else { return };
+    let s = test_fixtures::fixture("zidane_stock");
     let s = s.to_string_lossy().to_string();
     let out = gaw(&["deform", &s, &s, "--json", "--top", "2"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -38,8 +37,9 @@ fn stock_against_itself_has_no_difference() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn table_lists_the_asked_clip_and_help_lists_the_command() {
-    let Some(s) = stock() else { return };
+    let s = test_fixtures::fixture("zidane_stock");
     let s = s.to_string_lossy().to_string();
     let out = gaw(&["deform", &s, &s, "--clips", "walk", "--steps", "8"]);
     let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -52,8 +52,9 @@ fn table_lists_the_asked_clip_and_help_lists_the_command() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn bad_input_is_refused_and_render_dir_is_never_reused() {
-    let Some(s) = stock() else { return };
+    let s = test_fixtures::fixture("zidane_stock");
     let s = s.to_string_lossy().to_string();
     let out = gaw(&["deform", &s]);
     assert!(!out.status.success());
