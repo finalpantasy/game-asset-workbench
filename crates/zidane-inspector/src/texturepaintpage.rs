@@ -17,6 +17,17 @@ struct Source {
     texture: egui::TextureHandle,
 }
 
+struct SceneOverlay {
+    at: [u32; 2],
+    size: [u32; 2],
+    texture: egui::TextureHandle,
+}
+
+pub(super) enum ScenePaintAction {
+    Back,
+    Export(PathBuf),
+}
+
 type JobResult = Result<(DynamicImage, Option<u64>), String>;
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -48,6 +59,8 @@ pub(super) struct PaintPage {
     clone_source: Option<[i32; 2]>,
     uv_mask: uvmaskcontrols::Controls,
     coverage: Option<(uvmask::Report, egui::TextureHandle)>,
+    scene_overlay: Option<SceneOverlay>,
+    show_scene_overlay: bool,
 }
 
 impl Default for PaintPage {
@@ -72,11 +85,55 @@ impl Default for PaintPage {
             clone_source: None,
             uv_mask: Default::default(),
             coverage: None,
+            scene_overlay: None,
+            show_scene_overlay: false,
         }
     }
 }
 
 impl PaintPage {
+    pub(super) fn for_scene(
+        ctx: &egui::Context,
+        source: &Raster,
+        preview: &scenepatch::Preview,
+        overlay: egui::TextureHandle,
+        recipe: Option<Recipe>,
+        show_drift: bool,
+    ) -> Result<Self, String> {
+        let size = preview.report.source_size;
+        let recipe = recipe.unwrap_or_else(|| Recipe::new(size));
+        recipe.validate(size)?;
+        let (raster, mask) = preview.touchup_inputs(source);
+        let mut page = Self {
+            source: Some(Source {
+                name: "Scene patch".into(),
+                raster: Arc::new(raster),
+                texture: texture(ctx, "Scene patch before touchups", preview.image.to_rgba8()),
+            }),
+            recipe: Some(recipe),
+            scene_overlay: Some(SceneOverlay {
+                at: preview.report.settings.at,
+                size: preview.report.patch_size,
+                texture: overlay,
+            }),
+            show_scene_overlay: show_drift,
+            ..Self::default()
+        };
+        page.set_mask(ctx, mask);
+        if page
+            .recipe
+            .as_ref()
+            .is_some_and(|recipe| !recipe.strokes.is_empty())
+        {
+            page.start(ctx, None)?;
+        }
+        Ok(page)
+    }
+
+    pub(super) fn into_recipe(self) -> Option<Recipe> {
+        self.recipe
+    }
+
     pub(super) fn startup(
         &mut self,
         ctx: &egui::Context,
@@ -165,14 +222,18 @@ impl PaintPage {
         if [mask.width(), mask.height()] != recipe.size {
             return Err("Mask dimensions must match the source atlas".into());
         }
+        self.set_mask(ctx, mask);
+        Ok(())
+    }
+
+    fn set_mask(&mut self, ctx: &egui::Context, mask: GrayImage) {
         let display = texture(
             ctx,
-            "Editable atlas mask",
+            "Editable paint mask",
             DynamicImage::ImageLuma8(mask.clone()).into_rgba8(),
         );
         self.mask = Some((Arc::new(mask), display));
         self.coverage = None;
-        Ok(())
     }
 
     fn load_recipe(&mut self, path: &Path) -> Result<(), String> {
@@ -273,17 +334,32 @@ impl PaintPage {
     }
 
     pub(super) fn show(&mut self, ctx: &egui::Context) {
+        let _ = self.show_editor(ctx);
+    }
+
+    pub(super) fn show_editor(&mut self, ctx: &egui::Context) -> Option<ScenePaintAction> {
         self.receive(ctx);
-        egui::SidePanel::right("atlas paint settings")
+        let scene = self.scene_overlay.is_some();
+        let mut action = egui::SidePanel::right("atlas paint settings")
             .default_width(266.0)
             .resizable(false)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| self.controls(ui, ctx));
-            });
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| self.controls(ui, ctx))
+                    .inner
+            })
+            .inner
+            .map(ScenePaintAction::Export);
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("Texture Paint");
-                ui.selectable_value(&mut self.view, View::Source, "Original");
+                if scene && ui.add_enabled(
+                    !self.busy() && self.active.is_none(),
+                    egui::Button::new("Back to patch"),
+                ).clicked() {
+                    action = Some(ScenePaintAction::Back);
+                }
+                ui.heading(if scene { "Scene touchups" } else { "Texture Paint" });
+                ui.selectable_value(&mut self.view, View::Source, if scene { "Patch preview" } else { "Original" });
                 ui.selectable_value(&mut self.view, View::Painted, "Painted");
                 ui.add_enabled_ui(self.mask.is_some(), |ui| {
                     ui.selectable_value(&mut self.view, View::Mask, "Mask")
@@ -295,8 +371,15 @@ impl PaintPage {
                 ui.selectable_value(&mut self.zoom, 0.0, "Fit");
                 ui.selectable_value(&mut self.zoom, 1.0, "100%");
                 ui.selectable_value(&mut self.zoom, 2.0, "200%");
+                if scene {
+                    ui.checkbox(&mut self.show_scene_overlay, "Patch drift")
+                        .on_hover_text("Show drift before brush strokes. The scene export checks drift again after touchups.");
+                }
             });
             ui.separator();
+            if scene && self.view == View::Mask {
+                ui.label("White allows full brush strength. Gray follows the feathered patch edge.");
+            }
             if self.view == View::Coverage {
                 ui.horizontal_wrapped(|ui| {
                     for (label, color) in [
@@ -314,48 +397,51 @@ impl PaintPage {
                 egui::ScrollArea::both().show(ui, |ui| self.canvas(ui, ctx));
             }
         });
+        action
     }
 
-    fn controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<PathBuf> {
+        let mut scene_export = None;
         ui.add_enabled_ui(!self.busy() && self.active.is_none(), |ui| {
-            ui.collapsing("UV mask from GLB", |ui| {
-                if let Err(error) = self.uv_mask.show(ui, ctx) {
-                    self.error = Some(error);
+            let scene = self.scene_overlay.is_some();
+            if !scene {
+                ui.collapsing("UV mask from GLB", |ui| {
+                    if let Err(error) = self.uv_mask.show(ui, ctx) {
+                        self.error = Some(error);
+                    }
+                });
+                if ui.button("Open source atlas…").clicked() {
+                    self.browse(ctx);
                 }
-            });
-            if ui.button("Open source atlas…").clicked() {
-                self.browse(ctx);
-            }
-            if let Some(source) = &self.source {
-                ui.label(&source.name);
-            }
-            ui.add_enabled_ui(self.source.is_some(), |ui| {
-                if ui.button("Open editable mask…").clicked() {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Grayscale PNG", &["png"])
-                        .pick_file()
-                    {
-                        self.error = self
-                            .load_mask(ctx, &path)
-                            .and_then(|()| self.start(ctx, None))
-                            .err();
+                if let Some(source) = &self.source {
+                    ui.label(&source.name);
+                    if ui.button("Open editable mask…").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Grayscale PNG", &["png"])
+                            .pick_file()
+                        {
+                            self.error = self
+                                .load_mask(ctx, &path)
+                                .and_then(|()| self.start(ctx, None))
+                                .err();
+                        }
                     }
                 }
-                if ui
-                    .add_enabled(self.ready(), egui::Button::new("Open stroke recipe…"))
-                    .clicked()
+            }
+            if ui
+                .add_enabled(self.ready(), egui::Button::new("Open stroke recipe…"))
+                .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Stroke recipe", &["json"])
+                    .pick_file()
                 {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .add_filter("Stroke recipe", &["json"])
-                        .pick_file()
-                    {
-                        self.error = self
-                            .load_recipe(&path)
-                            .and_then(|()| self.start(ctx, None))
-                            .err();
-                    }
+                    self.error = self
+                        .load_recipe(&path)
+                        .and_then(|()| self.start(ctx, None))
+                        .err();
                 }
-            });
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.cloning, false, "Paint");
@@ -412,19 +498,32 @@ impl PaintPage {
                     self.error = self.start(ctx, None).err();
                 }
             }
+            let export_label = if scene {
+                "Export scene…"
+            } else {
+                "Export paint and recipe…"
+            };
             if ui
                 .add_enabled(
                     self.ready() && !self.busy(),
-                    egui::Button::new("Export paint and recipe…"),
+                    egui::Button::new(export_label),
                 )
                 .clicked()
             {
                 if let Some(out) = rfd::FileDialog::new()
-                    .set_file_name("texture-paint")
+                    .set_file_name(if scene {
+                        "scene-patch"
+                    } else {
+                        "texture-paint"
+                    })
                     .set_title("Choose a new export folder")
                     .save_file()
                 {
-                    self.error = self.start(ctx, Some(out)).err();
+                    if scene {
+                        scene_export = Some(out);
+                    } else {
+                        self.error = self.start(ctx, Some(out)).err();
+                    }
                 }
             }
         });
@@ -462,6 +561,7 @@ impl PaintPage {
         if let Some(error) = &self.error {
             ui.colored_label(theme::RED, error);
         }
+        scene_export
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -498,12 +598,16 @@ impl PaintPage {
         let (rect, response) = ui.allocate_exact_size(native * scale, sense);
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0.0, Color32::from_gray(31));
-        painter.image(
-            display.id(),
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        painter.image(display.id(), rect, uv, Color32::WHITE);
+        if let Some(overlay) = self.scene_overlay.as_ref().filter(|_| {
+            self.show_scene_overlay && matches!(self.view, View::Source | View::Painted)
+        }) {
+            let point = Vec2::new(overlay.at[0] as f32, overlay.at[1] as f32);
+            let size = Vec2::new(overlay.size[0] as f32, overlay.size[1] as f32);
+            let placement = Rect::from_min_size(rect.min + point * scale, size * scale);
+            painter.image(overlay.texture.id(), placement, uv, Color32::WHITE);
+        }
         let convert = |position: Pos2| ((position - rect.min) / scale).clamp(Vec2::ZERO, native);
         let add_sample = |stroke: &mut Stroke, point: Vec2| {
             let last = stroke
@@ -584,6 +688,86 @@ impl PaintPage {
 mod tests {
     use super::*;
 
+    fn click_canvas(page: &mut PaintPage, ctx: &egui::Context, point: Vec2) {
+        let mut frame = |events| {
+            let mut origin = Pos2::ZERO;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    origin = ui.next_widget_position();
+                    page.canvas(ui, ctx);
+                });
+            });
+            origin
+        };
+        let origin = frame(Vec::new());
+        let pos = origin + point;
+        let click = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
+        frame(vec![click(false)]);
+    }
+
+    #[test]
+    fn scene_canvas_records_full_scene_coordinates_and_brush_coverage() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("scene.png");
+        let patch = dir.path().join("patch.png");
+        let gray = image::Rgba([75, 75, 75, 255]);
+        image::RgbaImage::from_pixel(16, 12, gray)
+            .save(&source)
+            .unwrap();
+        let cutout =
+            image::RgbaImage::from_raw(3, 1, vec![75, 75, 75, 255, 75, 75, 75, 128, 75, 75, 75, 0])
+                .unwrap();
+        cutout.save(&patch).unwrap();
+        let source = Raster::open(&source).unwrap();
+        let patch = Raster::open(&patch).unwrap();
+        let preview = scenepatch::render(
+            &source,
+            &patch,
+            &GrayImage::from_pixel(3, 1, image::Luma([255])),
+            scenepatch::Settings {
+                at: [4, 3],
+                strength: 0.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let overlay = texture(&ctx, "Test overlay", image::RgbaImage::new(3, 1));
+        let mut page = PaintPage::for_scene(&ctx, &source, &preview, overlay, None, false).unwrap();
+        page.zoom = 1.0;
+        page.radius = 0.5;
+        page.opacity = 1.0;
+        assert_eq!(page.mask.as_ref().unwrap().0.get_pixel(5, 3)[0], 128);
+        assert_eq!(page.mask.as_ref().unwrap().0.get_pixel(6, 3)[0], 0);
+        assert_eq!(page.mask.as_ref().unwrap().0.get_pixel(3, 3)[0], 0);
+
+        click_canvas(&mut page, &ctx, Vec2::new(5.5, 3.5));
+        let stroke = &page.recipe.as_ref().unwrap().strokes[0];
+        assert_eq!(stroke.points, vec![[5.5, 3.5]]);
+        let (painted, _) = page
+            .worker
+            .take()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let pixels = painted.into_rgba8();
+        assert_eq!(pixels.get_pixel(4, 3), &gray);
+        assert_eq!(pixels.get_pixel(5, 3).0, [124, 101, 84, 255]);
+        assert_eq!(pixels.get_pixel(6, 3), &gray);
+    }
+
     #[test]
     fn canvas_click_records_a_stroke_in_atlas_coordinates() {
         let dir = tempfile::tempdir().unwrap();
@@ -604,31 +788,7 @@ mod tests {
         };
         page.open(&ctx, &source).unwrap();
         page.load_mask(&ctx, &mask).unwrap();
-        let mut frame = |events| {
-            let mut origin = Pos2::ZERO;
-            let input = egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(320.0, 240.0))),
-                events,
-                ..Default::default()
-            };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    origin = ui.next_widget_position();
-                    page.canvas(ui, ctx);
-                });
-            });
-            origin
-        };
-        let origin = frame(Vec::new());
-        let pos = origin + Vec2::new(4.5, 3.5);
-        let click = |pressed| egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        frame(vec![egui::Event::PointerMoved(pos), click(true)]);
-        frame(vec![click(false)]);
+        click_canvas(&mut page, &ctx, Vec2::new(4.5, 3.5));
         let stroke = &page.recipe.as_ref().unwrap().strokes[0];
         assert_eq!(stroke.points, vec![[4.5, 3.5]]);
         let (preview, _) = page

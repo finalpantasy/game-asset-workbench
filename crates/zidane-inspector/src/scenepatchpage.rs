@@ -1,5 +1,6 @@
+use super::texturepaintpage::{PaintPage, ScenePaintAction};
 use crate::scenepatch::{self, Preview, Raster, Settings};
-use crate::theme;
+use crate::{texturepaint::Recipe, theme};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use image::{DynamicImage, GrayImage, Luma};
 use std::path::{Path, PathBuf};
@@ -53,7 +54,12 @@ struct Layer {
     texture: egui::TextureHandle,
 }
 
-type JobResult = Result<(Arc<Preview>, Option<PathBuf>), String>;
+struct SavedScene {
+    path: PathBuf,
+    changed_pixels: u64,
+}
+
+type JobResult = Result<(Arc<Preview>, Option<SavedScene>), String>;
 
 struct ResultView {
     preview: Arc<Preview>,
@@ -79,7 +85,10 @@ pub(super) struct PatchPage {
     worker: Option<mpsc::Receiver<JobResult>>,
     result: Option<ResultView>,
     error: Option<String>,
-    saved: Option<PathBuf>,
+    saved: Option<SavedScene>,
+    touchup: Option<Recipe>,
+    editor: Option<PaintPage>,
+    open_touchup: bool,
 }
 
 pub(super) fn texture(ctx: &egui::Context, name: &str, image: image::RgbaImage) -> egui::TextureHandle {
@@ -142,8 +151,14 @@ impl PatchPage {
         if let Some(path) = args.opt("--mask") {
             self.load_mask(Path::new(path))?;
         }
+        self.touchup = scenepatch::touchup_recipe(args)?;
+        if let Some(recipe) = &self.touchup {
+            let (width, height) = self.scene_size();
+            recipe.validate([width, height])?;
+        }
+        self.open_touchup = args.flag("--patch-touchup") || self.touchup.is_some();
         let out = args.opt("--patch-out").map(PathBuf::from);
-        if out.is_some() || args.flag("--patch-preview") {
+        if out.is_some() || self.open_touchup || args.flag("--patch-preview") {
             self.start(ctx, out, false)?;
             if args.flag("--patch-purple-map") {
                 self.view = View::Purple;
@@ -190,6 +205,9 @@ impl PatchPage {
             texture: tex,
         });
         self.invalidate();
+        if i == 0 {
+            self.touchup = None;
+        }
         if i == 1
             && self
                 .mask
@@ -203,7 +221,7 @@ impl PatchPage {
     }
 
     pub(super) fn browse(&mut self, ctx: &egui::Context, layer: usize) {
-        if self.busy() {
+        if self.busy() || self.editor.is_some() {
             return;
         }
         let titles = ["Open source scene PNG", "Open replacement PNG"];
@@ -293,6 +311,7 @@ impl PatchPage {
         } else {
             None
         };
+        let touchup = if out.is_some() { self.touchup.clone() } else { None };
         let (sender, receiver) = mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
@@ -301,10 +320,13 @@ impl PatchPage {
                     Some(preview) => preview,
                     None => Arc::new(scenepatch::render(&source, &patch, &mask, settings)?),
                 };
-                if let Some(out) = &out {
-                    scenepatch::save(out, &source, &preview)?;
-                }
-                Ok((preview, out))
+                let saved = out
+                    .map(|path| {
+                        let changed_pixels = scenepatch::save(&path, &source, &preview, touchup.as_ref())?;
+                        Ok::<_, String>(SavedScene { path, changed_pixels })
+                    })
+                    .transpose()?;
+                Ok((preview, saved))
             })();
             let _ = sender.send(result);
             ctx.request_repaint();
@@ -344,24 +366,41 @@ impl PatchPage {
                 if self.view != View::Purple {
                     self.view = View::Result;
                 }
+                if std::mem::take(&mut self.open_touchup) {
+                    self.error = self.edit_touchup(ctx).err();
+                }
             }
             Err(error) => self.error = Some(error),
         }
     }
 
+    fn edit_touchup(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        let result = self.result.as_ref().ok_or("Preview the patch first")?;
+        let source = &self.layers[0].as_ref().ok_or("Open the source scene")?.raster;
+        self.editor = Some(PaintPage::for_scene(
+            ctx,
+            source,
+            &result.preview,
+            result.purple.clone(),
+            self.touchup.clone(),
+            self.view == View::Purple,
+        )?);
+        Ok(())
+    }
+
     pub(super) fn busy(&self) -> bool {
-        self.worker.is_some()
+        self.worker.is_some() || self.editor.as_ref().is_some_and(PaintPage::busy)
     }
 
     pub(super) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_deref().or_else(|| self.editor.as_ref().and_then(PaintPage::error))
     }
 
     pub(super) fn summary(&self) -> Option<String> {
         let report = &self.result.as_ref()?.preview.report;
         Some(format!(
             "scene patch: {} pixels changed, {} protected; export {}",
-            report.changed_pixels,
+            self.saved.as_ref().map_or(report.changed_pixels, |saved| saved.changed_pixels),
             report.protected_pixels,
             if self.saved.is_some() {
                 "verified"
@@ -470,6 +509,12 @@ impl PatchPage {
                         self.invalidate();
                     }
                     ui.separator();
+                    if ui.add_enabled(self.result.is_some(), egui::Button::new("Paint or clone touchups")).clicked() {
+                        self.error = self.edit_touchup(ctx).err();
+                    }
+                    if let Some(recipe) = &self.touchup {
+                        ui.label(format!("{} touchup strokes included in export", recipe.strokes.len()));
+                    }
                     ui.horizontal(|ui| {
                         if ui.add_enabled(self.layers.iter().all(Option::is_some), egui::Button::new("Preview patch")).clicked() {
                             self.error = self.start(ctx, None, false).err();
@@ -504,7 +549,8 @@ impl PatchPage {
                     }
                 }
                 if let Some(saved) = &self.saved {
-                    ui.label("Exported and verified").on_hover_text(saved.display().to_string());
+                    ui.label(format!("Export verified · {} pixels changed", saved.changed_pixels))
+                        .on_hover_text(saved.path.display().to_string());
                 }
                 if let Some(error) = &self.error {
                     ui.colored_label(theme::RED, error);
@@ -652,6 +698,17 @@ impl PatchPage {
 
     pub(super) fn show(&mut self, ctx: &egui::Context) {
         self.receive(ctx);
+        if let Some(editor) = &mut self.editor {
+            if let Some(action) = editor.show_editor(ctx) {
+                self.touchup = self.editor.take().and_then(PaintPage::into_recipe)
+                    .filter(|recipe| !recipe.strokes.is_empty());
+                self.saved = None;
+                if let ScenePaintAction::Export(path) = action {
+                    self.error = self.start(ctx, Some(path), true).err();
+                }
+            }
+            return;
+        }
         self.controls(ctx);
         let native = self.layers[usize::from(self.view == View::Patch)]
             .as_ref()
@@ -672,7 +729,7 @@ impl PatchPage {
                     (View::Source, "Before", true),
                     (View::Patch, "Replacement", self.layers[1].is_some()),
                     (View::Mask, "Mask", self.mask.is_some()),
-                    (View::Result, "Result", self.result.is_some()),
+                    (View::Result, if self.touchup.is_some() { "Patch preview" } else { "Result" }, self.result.is_some()),
                     (View::Purple, "Purple drift", self.result.is_some()),
                 ] {
                     ui.add_enabled_ui(enabled, |ui| { ui.selectable_value(&mut self.view, view, label); });

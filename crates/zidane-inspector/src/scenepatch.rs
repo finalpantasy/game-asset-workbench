@@ -1,5 +1,5 @@
 //! Place a PNG patch over a scene, matching chroma and preserving its coverage.
-use crate::{output, project, texturecmd::mask, Args};
+use crate::{output, project, texturecmd::mask, texturepaint, Args};
 use image::{
     codecs::png::PngEncoder, DynamicImage, GrayImage, ImageBuffer, ImageDecoder, ImageEncoder, Rgba,
 };
@@ -15,6 +15,7 @@ pub const USAGE: &str = "  gaw scene-patch SCENE.png PATCH.png --mask MASK.png -
       Match patch color and blend it inside a grayscale mask, keeping source alpha and unmasked pixels.
       --fit W,H sets the placed size. --defringe 0..64 cleans partially transparent replacement edges.
       --purple-strength 0..1 reduces local purple drift against the source. Default 0.
+      --strokes RECIPE.json paints or clones after the blend, inside visible patch coverage.
       purple-drift.png maps remaining drift in placed patch coordinates.
       --source-sample X,Y,W,H and --patch-sample X,Y,W,H pick the same material in each image.
       Use placed-patch-size or scene-size masks. All coordinates are in pixels from the top left.";
@@ -184,7 +185,7 @@ impl Settings {
     }
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Report {
     pub source: String,
     pub replacement: String,
@@ -201,6 +202,14 @@ pub struct Report {
     pub protected_pixels: u64,
     pub changed_outside_mask: u64,
     pub alpha_changes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchup: Option<TouchupReport>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct TouchupReport {
+    stroke_count: usize,
+    changed_pixels: u64,
 }
 
 pub struct Preview {
@@ -208,6 +217,67 @@ pub struct Preview {
     pub mask: GrayImage,
     pub purple_map: GrayImage,
     pub report: Report,
+    coverage: GrayImage,
+}
+
+impl Preview {
+    pub fn touchup_inputs(&self, source: &Raster) -> (Raster, GrayImage) {
+        let [left, top] = self.report.settings.at;
+        let raw = Raster {
+            name: source.name.clone(),
+            pixels: self.image.to_rgba16(),
+            profile: source.profile.clone(),
+            sixteen_bit: source.sixteen_bit,
+        };
+        let mut mask = GrayImage::new(raw.pixels.width(), raw.pixels.height());
+        image::imageops::replace(&mut mask, &self.coverage, left.into(), top.into());
+        (raw, mask)
+    }
+
+    fn with_touchup(&self, source: &Raster, recipe: &texturepaint::Recipe) -> Result<Self, String> {
+        recipe.validate(self.report.source_size)?;
+        let (base, mask) = self.touchup_inputs(source);
+        let pixels = texturepaint::render(&base, &mask, recipe)?.into_rgba16();
+        let [left, top] = self.report.settings.at;
+        let mut report = self.report.clone();
+        let drift = &mut report.purple_drift;
+        drift.after_pixels = 0;
+        drift.after_feathered_pixels = 0;
+        drift.after_bounds = None;
+        report.changed_pixels = 0;
+        let mut changed_pixels = 0;
+        let purple_map = GrayImage::from_fn(self.mask.width(), self.mask.height(), |x, y| {
+            let (sx, sy) = (left + x, top + y);
+            let original = source.pixels.get_pixel(sx, sy);
+            let painted = pixels.get_pixel(sx, sy);
+            report.changed_pixels += u64::from(original != painted);
+            changed_pixels += u64::from(painted != base.pixels.get_pixel(sx, sy));
+            let coverage = self.coverage.get_pixel(x, y)[0];
+            if coverage == 0 {
+                return image::Luma([0]);
+            }
+            drift.measure_after(lab_pixel(original), painted, [sx, sy], coverage < 255)
+        });
+        report.touchup = Some(TouchupReport {
+            stroke_count: recipe.strokes.len(),
+            changed_pixels,
+        });
+        Ok(Self {
+            image: source.native_image(pixels),
+            mask: self.mask.clone(),
+            purple_map,
+            report,
+            coverage: self.coverage.clone(),
+        })
+    }
+}
+
+pub fn touchup_recipe(args: &Args) -> Result<Option<texturepaint::Recipe>, String> {
+    match args.opt("--strokes").filter(|argument| !argument.starts_with("--")) {
+        Some(path) => texturepaint::Recipe::open(Path::new(path)).map(Some),
+        None if args.flag("--strokes") => Err("Use --strokes with a scene-size stroke recipe".into()),
+        None => Ok(None),
+    }
 }
 
 fn inside([x, y, w, h]: Sample, (width, height): (u32, u32)) -> bool {
@@ -381,6 +451,7 @@ pub fn render(
     let mut active = 0;
     let mut changed = 0;
     let mut purple_map = GrayImage::new(width, height);
+    let mut coverage = GrayImage::new(width, height);
     let mut purple_drift = purple::Drift::default();
     for (x, y, weight) in mask.enumerate_pixels() {
         let old = pixels.get_pixel_mut(left + x, top + y);
@@ -389,6 +460,9 @@ pub fn render(
             continue;
         }
         let alpha = (f64::from(weight[0]) / 255.0) * (f64::from(new[3]) / 65535.0);
+        // Round down so a stroke never receives more opacity than the patch.
+        let brush_weight = (u32::from(weight[0]) * u32::from(new[3])) / u32::from(u16::MAX);
+        coverage.put_pixel(x, y, image::Luma([brush_weight as u8]));
         let raw = std::array::from_fn(|i| f64::from(new[i]) / 65535.0);
         let paint = if shift == [0.0; 2] {
             raw
@@ -447,6 +521,7 @@ pub fn render(
             - active,
         changed_outside_mask: 0,
         alpha_changes: 0,
+        touchup: None,
     };
     let image = source.native_image(pixels);
     Ok(Preview {
@@ -454,12 +529,22 @@ pub fn render(
         mask,
         purple_map,
         report,
+        coverage,
     })
 }
 
-pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String> {
+pub fn save(
+    out: &Path,
+    source: &Raster,
+    preview: &Preview,
+    recipe: Option<&texturepaint::Recipe>,
+) -> Result<u64, String> {
     let out = project::get().ensure_not_game(out)?;
     output::check_new(&out)?;
+    let painted = recipe
+        .map(|recipe| preview.with_touchup(source, recipe))
+        .transpose()?;
+    let preview = painted.as_ref().unwrap_or(preview);
     let parent = out
         .parent()
         .ok_or("Choose an output with an existing parent folder")?;
@@ -495,18 +580,19 @@ pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String
         serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
+    let mut files = vec!["scene.png", "mask.png", "purple-drift.png", "scene-patch.json"];
+    if let Some(recipe) = recipe {
+        let json = serde_json::to_vec_pretty(recipe).map_err(|e| e.to_string())?;
+        std::fs::write(staged.path().join("strokes.json"), json).map_err(|e| e.to_string())?;
+        files.push("strokes.json");
+    }
     std::fs::create_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    for name in [
-        "scene.png",
-        "mask.png",
-        "purple-drift.png",
-        "scene-patch.json",
-    ] {
+    for name in files {
         let file = std::fs::File::open(staged.path().join(name)).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|e| e.to_string())?.len();
         output::write_new(&out.join(name), file, length)?;
     }
-    Ok(())
+    Ok(preview.report.changed_pixels)
 }
 
 pub fn run(args: &Args) -> Result<(), String> {
@@ -526,12 +612,9 @@ pub fn run(args: &Args) -> Result<(), String> {
             .ok_or("Use --out-dir with a new folder")?,
     );
     let preview = render(&source, &patch, &mask, Settings::from_args(args)?)?;
-    save(out, &source, &preview)?;
-    println!(
-        "Wrote {} changed pixels to {}",
-        preview.report.changed_pixels,
-        out.display()
-    );
+    let recipe = touchup_recipe(args)?;
+    let changed = save(out, &source, &preview, recipe.as_ref())?;
+    println!("Wrote {changed} changed pixels to {}", out.display());
     Ok(())
 }
 

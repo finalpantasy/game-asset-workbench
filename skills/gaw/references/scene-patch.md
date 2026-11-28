@@ -19,3 +19,13 @@ gaw scene-patch scene.png replacement.png --at 160,84 --fit 240,128 --defringe 3
 ```
 
 `gaw_scene_patch` runs the same operation over MCP. [MCP example](../../../docs/mcp.md#scene-patch)
+
+## Paint and Clone
+
+After **Preview patch**, open **Paint or clone touchups**. Choose **Paint** for a color stroke or **Clone** and Alt-click nearby grain or shading to sample it. **Patch drift** shows the cast before brushwork, and **Mask** shows brush coverage. The placed mask and replacement alpha limit stroke strength. The clone source can be anywhere on the scene.
+
+Use **Export scene** to save the finished scene and a replayable `strokes.json`. The report measures residual drift and counts the pixels changed by brushwork. Use the full scene's dimensions and coordinates in the recipe, and replay it with the same placement and color settings.
+
+```sh
+gaw scene-patch scene.png replacement.png --at 160,84 --fit 240,128 --defringe 3 --mask selection.png --strokes strokes.json --out-dir review-02
+```
