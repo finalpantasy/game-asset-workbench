@@ -14,6 +14,7 @@ from vfx_physics import appearance_at, floor_segments, position_at
 
 ROOT = Path(__file__).resolve().parent
 MAX_PARTICLES = 4096
+MAX_EMITTERS = 12
 MAX_RECIPE_BYTES = 256 * 1024
 DEFAULTS = {
     "start": 0, "burst": 0, "rate": 0, "position": [0, 0, 0], "radius": 0,
@@ -244,8 +245,8 @@ def compile_effect(recipe):
     rng = random.Random(integer(recipe["seed"], 0, 2**32 - 1, "seed"))
     end = scalar(recipe["duration"], 0.01, 8, "effect duration")
     layers = recipe["emitters"]
-    if not isinstance(layers, list) or not 1 <= len(layers) <= 12:
-        raise ValueError("An effect needs 1–12 emitters")
+    if not isinstance(layers, list) or not 1 <= len(layers) <= MAX_EMITTERS:
+        raise ValueError(f"An effect needs 1–{MAX_EMITTERS} emitters")
     layers = [validate_emitter(layer, end) for layer in layers]
     if len({layer["name"] for layer in layers}) != len(layers):
         raise ValueError("Use a unique name for each emitter")
@@ -364,10 +365,13 @@ def write_bundle(recipe, output, time, emitter, preview):
     effect = compile_effect(recipe)
     report = review(effect, time, emitter)
     report["preview"] = preview
-    data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe, "preview": preview}, allow_nan=False)
+    data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe, "preview": preview,
+                       "limits": {"emitters": MAX_EMITTERS, "particles": MAX_PARTICLES}}, allow_nan=False)
     html = (ROOT / "vfx_preview.html").read_text(encoding="utf-8")
     html = html.replace("/* WORKSHOP_RENDERER */", (ROOT / "vfx_render.js").read_text(encoding="utf-8"))
     html = html.replace("/* WORKSHOP_GPU */", (ROOT / "vfx_gpu.js").read_text(encoding="utf-8"))
+    html = html.replace("/* WORKSHOP_BIRTHS */", (ROOT / "vfx_births.js").read_text(encoding="utf-8"))
+    html = html.replace("/* WORKSHOP_AUTHORING */", (ROOT / "vfx_authoring.js").read_text(encoding="utf-8"))
     html = html.replace("<!-- EFFECT_DATA -->", data.replace("<", "\\u003c"))
     files = {
         "effect.json": json.dumps(recipe, indent=2, allow_nan=False),

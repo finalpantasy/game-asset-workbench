@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import runpy
+import shutil
 import struct
 import subprocess
 import sys
@@ -18,6 +19,7 @@ SERVER = Path(os.environ.get("GAW_TEST_SERVER", TOOLS / "gaw_mcp.py"))
 FIXTURE = TOOLS / "prop_portability/make_fixture.py"
 NATIVE = os.environ.get("GAW_TEST_BIN")
 BLENDER = os.environ.get("GAW_TEST_BLENDER")
+NODE = shutil.which("node")
 
 
 def request(ident, method, **params):
@@ -602,6 +604,50 @@ class McpTest(unittest.TestCase):
                 self.assertGreater(report["floor_contacts"], 1)
             baked = json.loads((root / "pose0" / "particles.json").read_text())
             self.assertEqual(baked["particles"][0]["flight"][-1]["gravity_y"], 0)
+
+    @unittest.skipUnless(NODE, "Node.js is needed for the browser compiler parity check")
+    def test_vfx_timeline_births_match_mcp(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            recipe = {"schema_version": 1, "seed": 0xffffffff, "duration": 2, "emitters": [{
+                "name": "moved", "start": 0.39, "duration": 0.72, "rate": 41, "burst": 3,
+                "track": [[0, -0.6, 0.95, 0.2], [0.36, 0.14, 0.62, 0.1], [0.72, 0.55, 0.8, -0.2]],
+                "inherit_motion": 0.42, "radius": 0.2, "velocity": [0.3, -0.9, 0.14],
+                "speed": [0.2, 0.9], "drag": 0.6, "gravity": [0, -8, 0],
+                "size": 0.16, "life": [0.7, 1.1], "color": ["#99ffff", "#443399"],
+                "floor": {"height": 0.05, "restitution": 0.52, "friction": 0.23},
+                "envelope": {"opacity": [[0, 0], [0.6, 0.9], [1, 0]]},
+            }]}
+            (root / "edited.json").write_text(json.dumps(recipe), encoding="utf-8")
+            reply = self.exchange(root, [call(1, "gaw_vfx_particles", recipe="edited.json", output="mcp")])[1]["result"]
+            self.assertFalse(reply.get("isError"), reply)
+            source = """
+const fs = require("node:fs"), vm = require("node:vm");
+for (const script of process.argv.slice(1)) vm.runInThisContext(fs.readFileSync(script, "utf8"));
+const {recipe, ...effect} = VfxBirths.compile(JSON.parse(fs.readFileSync(0, "utf8")));
+process.stdout.write(JSON.stringify(effect));
+"""
+            actual = subprocess.run([NODE, "-e", source, SERVER.parent / "vfx_render.js",
+                                     SERVER.parent / "vfx_births.js"], input=json.dumps(recipe),
+                                    text=True, capture_output=True, check=True, timeout=20)
+            mcp = json.loads((root / "mcp/particles.json").read_text(encoding="utf-8"))
+
+            def compare(expected, candidate):
+                if isinstance(expected, dict):
+                    self.assertEqual(expected.keys(), candidate.keys())
+                    for key in expected:
+                        compare(expected[key], candidate[key])
+                elif isinstance(expected, list):
+                    self.assertEqual(len(expected), len(candidate))
+                    for a, b in zip(expected, candidate):
+                        compare(a, b)
+                elif isinstance(expected, (int, float)):
+                    self.assertAlmostEqual(expected, candidate, delta=1e-9)
+                else:
+                    self.assertEqual(expected, candidate)
+
+            self.assertGreater(sum(p["floor_contacts"] for p in mcp["particles"]), 0)
+            compare(mcp, json.loads(actual.stdout))
 
     def test_vfx_preview_stage_replays_camera_and_target(self):
         with TemporaryDirectory() as folder:
