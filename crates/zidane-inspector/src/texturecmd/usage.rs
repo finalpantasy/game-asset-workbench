@@ -48,6 +48,16 @@ struct Variant<'a> {
     name: Option<&'a str>,
 }
 
+pub(super) struct Binding<'a> {
+    pub mesh: usize,
+    pub primitive: usize,
+    pub mesh_name: Option<&'a str>,
+    pub material: usize,
+    pub texture: usize,
+    pub slot: &'a str,
+    pub tex_coord: u64,
+}
+
 fn array<'a>(value: Option<&'a Value>, path: &str) -> Result<&'a [Value], String> {
     match value {
         None => Ok(&[]),
@@ -238,6 +248,30 @@ pub(super) fn collect(doc: &Value, image_count: usize) -> Result<Usage<'_>, Stri
 }
 
 impl Usage<'_> {
+    pub(super) fn bindings(&self, image: usize) -> Vec<Binding<'_>> {
+        let mut bindings = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for source in self.image_sources.get(image).into_iter().flatten() {
+            if !seen.insert(source.texture_index) {
+                continue;
+            }
+            for slot in &self.textures[source.texture_index].material_slots {
+                for part in &self.materials[slot.material_index].primitives {
+                    bindings.push(Binding {
+                        mesh: part.mesh_index,
+                        primitive: part.primitive_index,
+                        mesh_name: part.mesh_name,
+                        material: slot.material_index,
+                        texture: source.texture_index,
+                        slot: &slot.slot,
+                        tex_coord: slot.tex_coord,
+                    });
+                }
+            }
+        }
+        bindings
+    }
+
     pub(super) fn print_image(&self, index: usize) {
         let sources = &self.image_sources[index];
         if sources.is_empty() {

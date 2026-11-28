@@ -19,6 +19,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Color-match and composite a masked repaint into a scene PNG | `scene-patch` | `references/scene-patch.md` |
 | Assemble a rig and editable layers around calibrated references | `character-scene` | `references/character-references.md` |
 | Draw or replay masked paint and clone strokes on a texture atlas | `textures paint` | `references/texture-paint.md` |
+| Build a mesh-specific atlas mask and see which material uses block texels | `textures uv-mask` | `references/texture-paint.md#make-a-mask-from-a-glb` |
 | Locate body crossings with face, hair, and armor at rest and during an action | `character-layer-check` | `references/character-references.md` |
 | Use a separate character project and inspect its resolved paths | `project --project DIR --json` | `references/project.md` |
 | Find a field by actor or backdrop and identify its stock models | `ffix search`, `ffix field` | `references/ff9.md` |

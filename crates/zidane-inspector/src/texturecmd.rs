@@ -6,6 +6,7 @@ use std::path::Path;
 use wb_core::glb::read_metadata_with_bin;
 pub(crate) mod mask;
 mod usage;
+pub(crate) mod uvmask;
 
 struct Image {
     name: String,
@@ -84,6 +85,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
     match args.0.split_first() {
         Some((command, rest)) if command == "check" => mask::run(rest),
         Some((command, rest)) if command == "paint" => crate::texturepaint::run(rest),
+        Some((command, rest)) if command == "uv-mask" => uvmask::run(rest),
         _ => run_model(args).map(|()| 0),
     }
 }

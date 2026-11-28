@@ -1,11 +1,15 @@
 use super::scenepatchpage::texture;
 use crate::scenepatch::{self, Raster};
+use crate::texturecmd::uvmask;
 use crate::texturepaint::{self, Brush, Recipe, Stroke};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Vec2};
 use image::{DynamicImage, GrayImage};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc};
+
+#[path = "uvmaskcontrols.rs"]
+mod uvmaskcontrols;
 
 struct Source {
     name: String,
@@ -19,6 +23,7 @@ type JobResult = Result<(DynamicImage, Option<u64>), String>;
 enum View {
     Source,
     Mask,
+    Coverage,
     #[default]
     Painted,
 }
@@ -41,6 +46,8 @@ pub(super) struct PaintPage {
     cloning: bool,
     offset: [i32; 2],
     clone_source: Option<[i32; 2]>,
+    uv_mask: uvmaskcontrols::Controls,
+    coverage: Option<(uvmask::Report, egui::TextureHandle)>,
 }
 
 impl Default for PaintPage {
@@ -63,6 +70,8 @@ impl Default for PaintPage {
             cloning: false,
             offset: [0, 0],
             clone_source: None,
+            uv_mask: Default::default(),
+            coverage: None,
         }
     }
 }
@@ -73,6 +82,29 @@ impl PaintPage {
         ctx: &egui::Context,
         args: &crate::Args,
     ) -> Result<(), String> {
+        if let Some(model) = args.opt("--uv-mask-model") {
+            let out = args
+                .opt("--uv-mask-out")
+                .ok_or("Use --uv-mask-out for the UV mask export")?;
+            if [
+                "--paint-source",
+                "--paint-mask",
+                "--paint-strokes",
+                "--paint-out",
+            ]
+            .iter()
+            .any(|key| args.flag(key))
+            {
+                return Err("Open a UV mask or a stroke recipe in separate launches".into());
+            }
+            self.uv_mask.start(
+                ctx,
+                model.into(),
+                uvmask::Selection::from_args(args)?,
+                out.into(),
+            );
+            return Ok(());
+        }
         if let Some(source) = args.opt("--paint-source") {
             self.open(ctx, Path::new(source))?;
         }
@@ -105,6 +137,7 @@ impl PaintPage {
             texture: texture(ctx, "Original atlas", drawable),
         });
         self.mask = None;
+        self.coverage = None;
         self.preview = None;
         self.clone_source = None;
         self.active = None;
@@ -138,6 +171,7 @@ impl PaintPage {
             DynamicImage::ImageLuma8(mask.clone()).into_rgba8(),
         );
         self.mask = Some((Arc::new(mask), display));
+        self.coverage = None;
         Ok(())
     }
 
@@ -159,7 +193,7 @@ impl PaintPage {
     }
 
     pub(super) fn busy(&self) -> bool {
-        self.worker.is_some()
+        self.worker.is_some() || self.uv_mask.busy()
     }
 
     pub(super) fn error(&self) -> Option<&str> {
@@ -167,6 +201,14 @@ impl PaintPage {
     }
 
     pub(super) fn summary(&self) -> Option<String> {
+        if let Some((report, _)) = &self.coverage {
+            if self.saved.is_none() {
+                return Some(format!(
+                    "UV mask: {} paintable, {} shared, {} guarded texels",
+                    report.paintable_texels, report.shared_texels, report.filter_guard_texels
+                ));
+            }
+        }
         Some(format!(
             "Texture paint: {} strokes, {} pixels changed, export verified",
             self.recipe.as_ref()?.strokes.len(),
@@ -198,6 +240,20 @@ impl PaintPage {
     }
 
     fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(result) = self.uv_mask.receive() {
+            self.error = result
+                .and_then(|kit| {
+                    let overlay =
+                        crate::texturecmd::mask::read_png(&kit.path.join("coverage.png"))?
+                            .into_rgba8();
+                    self.open(ctx, &kit.path.join("atlas.png"))?;
+                    self.load_mask(ctx, &kit.path.join("mask.png"))?;
+                    self.coverage = Some((kit.report, texture(ctx, "Atlas UV coverage", overlay)));
+                    self.view = View::Coverage;
+                    Ok(())
+                })
+                .err();
+        }
         let Some(worker) = &self.worker else { return };
         let result = match worker.try_recv() {
             Ok(result) => result,
@@ -232,12 +288,26 @@ impl PaintPage {
                 ui.add_enabled_ui(self.mask.is_some(), |ui| {
                     ui.selectable_value(&mut self.view, View::Mask, "Mask")
                 });
+                if self.coverage.is_some() {
+                    ui.selectable_value(&mut self.view, View::Coverage, "UV coverage");
+                }
                 ui.separator();
                 ui.selectable_value(&mut self.zoom, 0.0, "Fit");
                 ui.selectable_value(&mut self.zoom, 1.0, "100%");
                 ui.selectable_value(&mut self.zoom, 2.0, "200%");
             });
             ui.separator();
+            if self.view == View::Coverage {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, color) in [
+                        ("Paintable", Color32::from_rgb(43, 175, 145)),
+                        ("Shared", Color32::from_rgb(255, 135, 77)),
+                        ("Filter guard", Color32::from_rgb(242, 201, 109)),
+                    ] {
+                        ui.colored_label(color, label);
+                    }
+                });
+            }
             if self.zoom == 0.0 {
                 self.canvas(ui, ctx);
             } else {
@@ -248,6 +318,11 @@ impl PaintPage {
 
     fn controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_enabled_ui(!self.busy() && self.active.is_none(), |ui| {
+            ui.collapsing("UV mask from GLB", |ui| {
+                if let Err(error) = self.uv_mask.show(ui, ctx) {
+                    self.error = Some(error);
+                }
+            });
             if ui.button("Open source atlas…").clicked() {
                 self.browse(ctx);
             }
@@ -355,7 +430,31 @@ impl PaintPage {
         });
         if self.busy() {
             ui.spinner();
-            ui.label("Rendering the stroke recipe…");
+            ui.label(if self.uv_mask.busy() {
+                "Measuring UV coverage…"
+            } else {
+                "Rendering the stroke recipe…"
+            });
+        }
+        if let Some((report, _)) = &self.coverage {
+            ui.label(format!("{} paintable texels", report.paintable_texels));
+            ui.label(format!(
+                "{} shared · {} guarded",
+                report.shared_texels, report.filter_guard_texels
+            ));
+            if !report.blockers.is_empty() {
+                ui.collapsing("Overlapping material uses", |ui| {
+                    for row in &report.blockers {
+                        ui.label(format!(
+                            "{} · mesh {} / primitive {}",
+                            row.mesh_name.as_deref().unwrap_or("Unnamed"),
+                            row.mesh_index,
+                            row.primitive_index,
+                        ))
+                        .on_hover_text(&row.slot);
+                    }
+                });
+            }
         }
         if let Some(pixels) = self.saved {
             ui.label(format!("Export verified · {pixels} pixels changed"));
@@ -386,6 +485,7 @@ impl PaintPage {
         let display = match self.view {
             View::Painted => self.preview.as_ref(),
             View::Mask => self.mask.as_ref().map(|(_, texture)| texture),
+            View::Coverage => self.coverage.as_ref().map(|(_, texture)| texture),
             View::Source => None,
         }
         .unwrap_or(&source.texture);

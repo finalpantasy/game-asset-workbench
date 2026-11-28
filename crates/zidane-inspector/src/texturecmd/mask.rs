@@ -69,6 +69,10 @@ pub(crate) fn read_png(path: &Path) -> Result<DynamicImage, String> {
     DynamicImage::from_decoder(open_png(path)?).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+pub(super) fn read_embedded_png(bytes: &[u8]) -> Result<DynamicImage, String> {
+    decode_png(Cursor::new(bytes), "Embedded atlas")
+}
+
 pub(crate) fn is_sixteen_bit(image: &DynamicImage) -> bool {
     matches!(
         image.color(),

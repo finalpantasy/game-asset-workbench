@@ -142,7 +142,8 @@ fn world_area(p: [[f64; 3]; 3]) -> f64 {
     0.5 * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt()
 }
 
-fn signed_uv_area(u: [[f64; 2]; 3]) -> f64 {
+/// Signed triangle area in the same units as its supplied UV coordinates.
+pub fn signed_uv_area(u: [[f64; 2]; 3]) -> f64 {
     let (d1, d2) = ([u[1][0] - u[0][0], u[1][1] - u[0][1]], [u[2][0] - u[0][0], u[2][1] - u[0][1]]);
     0.5 * (d1[0] * d2[1] - d1[1] * d2[0])
 }

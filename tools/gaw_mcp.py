@@ -111,6 +111,12 @@ TOOLS = {
         Field("source", "file"), Field("recipe", "file"), Field("mask", "file", "--mask"),
         Field("output", "new_dir", "--out-dir"),
     ), report_file="texture-paint.json"),
+    "gaw_texture_uv_mask": Tool("Export a base-color atlas, paintable UV mask, and overlay of texels locked by other material uses.",
+                               "gaw", ("textures", "uv-mask"), (
+        Field("model", "file"), Field("image_index", "int", "--image-index"),
+        Field("mesh_index", "int", "--mesh-index"), *options("int", "primitive-index"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="uv-mask.json"),
     "gaw_texture_usage": Tool("List textures and the GLB material slots using them.", "gaw",
                               ("textures", "--usage", "--json"), (Field("model", "file"),)),
     "gaw_extract_texture": Tool("Extract one embedded texture to a new file.", "gaw",
