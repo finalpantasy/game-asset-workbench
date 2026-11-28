@@ -327,6 +327,13 @@ TOOLS = {
     "gaw_audio_meter": Tool("Measure integrated loudness, loudness range, and true peak.", "mix", ("measure",), (
         Field("audio", "file"),
     )),
+    "gaw_audio_session_inspect": Tool("Read a saved session, normalized clip settings, and available source lengths.", "session", ("inspect",), (
+        Field("session", "file", "--session"),
+    )),
+    "gaw_audio_session_edit": Tool("Write a new session by applying sample-indexed splits, trims, moves, or clip settings.", "session", ("edit",), (
+        Field("session", "file", "--session"), Field("edits", "file", "--edits"),
+        Field("output", "new_file", "--output"),
+    )),
     "gaw_audio_library_add": Tool("Register a project-relative directory of audio exports in the configured registry.", "library", ("add",), (
         Field("id", "text", "--id"), Field("label", "text", "--label"), Field("directory", "dir", "--directory"),
     ), read_only=False),
@@ -580,11 +587,11 @@ def call(name, arguments, config):
     else:
         script = {
             "audio": "audio_review.py", "remaster": "audio_remaster.py", "mix": "audio_mix.py",
-            "library": "audio_library.py",
+            "library": "audio_library.py", "session": "audio_session.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
-        if name == "gaw_audio_mix":
+        if name == "gaw_audio_mix" or tool.backend == "session":
             argv.extend(["--project-root", str(config.root)])
         if tool.backend == "library" and name != "gaw_audio_library_search":
             if config.audio_library_config is None:

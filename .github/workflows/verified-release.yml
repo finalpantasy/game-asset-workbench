@@ -48,7 +48,7 @@ jobs:
               "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
               "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
               "audio_mix.py", "audio_mix.html",
-              "audio_library.py", "audio_library.html",
+              "audio_library.py", "audio_library.html", "audio_library_studio.js", "audio_session.py",
               "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
               "vfx_unity.py", "vfx_unity_mesh.cs",
               "vfx_flipbook.py", "vfx_render.js", "vfx_gpu.js", "vfx_physics.py",

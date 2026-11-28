@@ -41,6 +41,7 @@ Open `studio.html` to switch between the premaster and master at the same point 
 ```
 
 - Use up to 16 mono or stereo stems. The project supports 44.1, 48, and 96 kHz and a 30-minute timeline. Sample indices refer to the project rate after decoding and resampling. Source trim and loop ends are exclusive. Omit `out_sample` to use the source end.
+- The optional `window` keeps part of a clip after its EQ and fades. Its `start_sample` and exclusive `end_sample` are relative to the clip's `in_sample`. The retained audio begins at `at_sample`. [Timeline editing](audio-library.md#reopen-and-edit)
 - Mono pan uses an equal-power curve. Stereo pan attenuates the opposite channel and preserves the center balance. Set `mute` or `solo` to true for audition bounces while retaining the full arrangement length.
 - Each clip and the master can use up to six parametric EQ bands. Optional compressor settings act on the master after EQ and gain. Omit its object to keep those dynamics as engineered.
 - The final pass uses measured true peak to constrain the gain. Set `target_lufs` to request a loudness target, or omit it to keep the processed level where the ceiling allows. The report gives the delivered loudness and any shortfall. Listen to the result before changing compression to chase a target.

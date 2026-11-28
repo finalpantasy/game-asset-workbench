@@ -107,6 +107,29 @@ class LibraryTest(unittest.TestCase):
         self.assertIn("Sync the library", stale["content"][0]["text"])
         self.assertFalse((self.root / "stale").exists())
 
+    def test_revision_can_reuse_project_audio_after_library_disconnection(self):
+        first = self.build_catalog()
+        asset = json.loads(first.read_text(encoding="utf-8"))["assets"][0]
+        (self.root / "edit.json").write_text(json.dumps({"clips": [{"id": asset["id"]}]}), encoding="utf-8")
+        parent = self.root / "sessions"
+        parent.mkdir()
+        imported = self.mcp(("gaw_audio_library_arrange", {"catalog": "first/catalog.json", "layout": "edit.json",
+                                                         "output": "sessions/take"}))[0]
+        self.assertFalse(imported.get("isError"), imported)
+        original = parent / "take/mix-session.json"
+        before = original.read_bytes()
+        track = json.loads(before)["tracks"][0]
+        self.source.rename(self.root / "offline")
+        track["window"] = {"start_sample": 321, "end_sample": 16001}
+        (self.root / "revision.json").write_text(json.dumps({"clips": [track]}), encoding="utf-8")
+        copied = self.mcp(("gaw_audio_library_arrange", {"catalog": "first/catalog.json", "layout": "revision.json",
+                                                       "output": "sessions/revision"}))[0]
+        self.assertFalse(copied.get("isError"), copied)
+        self.assertEqual(copied["structuredContent"]["report"]["copies"], 0)
+        self.assertEqual(copied["structuredContent"]["report"]["reused"], 1)
+        self.assertEqual(original.read_bytes(), before)
+        self.assertEqual(json.loads((parent / "revision/mix-session.json").read_text())["tracks"], [track])
+
     def test_browser_ranges_and_origin_scope(self):
         from argparse import Namespace
         first = self.build_catalog()

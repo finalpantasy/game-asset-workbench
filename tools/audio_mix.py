@@ -96,7 +96,7 @@ def normalize_session(spec, root):
     for i, entry in enumerate(spec["tracks"], 1):
         label = f"Stem {i}"
         fields(entry, ("file", "name", "in_sample", "out_sample", "at_sample", "fade_in_samples",
-                       "fade_out_samples", "gain_db", "pan", "mute", "solo", "eq"), label)
+                       "fade_out_samples", "gain_db", "pan", "mute", "solo", "eq", "window"), label)
         source = scoped_stem(entry.get("file"), root)
         name = entry.get("name", source.stem[:80])
         if not isinstance(name, str) or not name.strip() or len(name) > 80 or any(ord(c) < 32 for c in name):
@@ -106,6 +106,15 @@ def normalize_session(spec, root):
             track[key] = sample(entry.get(key, 0), limit, f"{label} {key}")
         end = entry.get("out_sample")
         track["out_sample"] = None if end is None else sample(end, limit, f"{label} out_sample")
+        if entry.get("window") is not None:
+            window = fields(entry["window"], ("start_sample", "end_sample"), f"{label} window")
+            left = sample(window.get("start_sample", 0), limit, f"{label} window start")
+            right = window.get("end_sample")
+            if right is not None:
+                right = sample(right, limit, f"{label} window end")
+                if right <= left:
+                    raise ValueError(f"{label} window end must follow its start")
+            track["window"] = {"start_sample": left, "end_sample": right}
         track.update(gain_db=numeric(entry.get("gain_db", 0), -96, 24, f"{label} gain"),
                      pan=numeric(entry.get("pan", 0), -1, 1, f"{label} pan"),
                      mute=flag(entry.get("mute", False), f"{label} mute"),
@@ -227,7 +236,26 @@ def pan_filter(channels, pan):
     return f"pan=stereo|c0={left:.12f}*c0|c1={right:.12f}*c1"
 
 
-def track_filters(track, channels, end):
+def clip_span(track, frames, rate):
+    start = track["in_sample"]
+    end = frames if track["out_sample"] is None else track["out_sample"]
+    name = track["name"]
+    if not start < end <= frames:
+        raise ValueError(f"{name}: trim must fit inside {frames} decoded sample frames")
+    count = end - start
+    if max(track["fade_in_samples"], track["fade_out_samples"]) > count:
+        raise ValueError(f"{name}: fade exceeds the trimmed clip length")
+    window = track.get("window", {})
+    left, right = window.get("start_sample", 0), window.get("end_sample")
+    right = count if right is None else right
+    if not left < right <= count:
+        raise ValueError(f"{name}: edit window must fit inside the {count}-sample clip")
+    if track["at_sample"] + right - left > rate * MAX_SECONDS:
+        raise ValueError(f"{name}: clip exceeds the {MAX_SECONDS // 60}-minute timeline")
+    return end, left, right
+
+
+def track_filters(track, channels, end, left, right):
     start = track["in_sample"]
     chain = ["aformat=sample_fmts=fltp", f"atrim=start_sample={start}:end_sample={end}",
              "asetpts=PTS-STARTPTS", *eq_filters(track["eq"])]
@@ -236,6 +264,8 @@ def track_filters(track, channels, end):
     if track["fade_out_samples"]:
         fade = track["fade_out_samples"]
         chain.append(f"afade=t=out:ss={end - start - fade}:ns={fade}")
+    if left or right != end - start:
+        chain.extend([f"atrim=start_sample={left}:end_sample={right}", "asetpts=PTS-STARTPTS"])
     chain.extend([pan_filter(channels, track["pan"]), f"volume={track['gain_db']}dB:precision=double"])
     return ",".join(chain)
 
@@ -254,23 +284,16 @@ def mix_stems(args, session, sources, workspace, destination):
             if pcm_bytes > MAX_PCM_BYTES:
                 raise ValueError("Decoded stems exceed the 4 GiB workspace budget")
         decoded, channels, frames = staged[source]
-        start = track["in_sample"]
-        end = frames if track["out_sample"] is None else track["out_sample"]
-        count = end - start
-        if not start < end <= frames:
-            raise ValueError(f"{track['name']}: trim must fit inside {frames} decoded sample frames")
-        if max(track["fade_in_samples"], track["fade_out_samples"]) > count:
-            raise ValueError(f"{track['name']}: fade exceeds the trimmed clip length")
+        end, left, right = clip_span(track, frames, rate)
+        count = right - left
         at_end = count + track["at_sample"]
-        if at_end > rate * MAX_SECONDS:
-            raise ValueError(f"{track['name']}: clip exceeds the {MAX_SECONDS // 60}-minute timeline")
         audible = not track["mute"] and (not any_solo or track["solo"])
         tracks.append({"name": track["name"], "source_samples": frames, "channels": channels,
                        "clip_samples": count, "at_sample": track["at_sample"], "end_sample": at_end, "audible": audible})
         if audible:
             index = len(mix_labels)
             inputs.extend(input_audio(decoded))
-            filters.append(f"[{index}:a]{track_filters(track, channels, end)}[t{index}]")
+            filters.append(f"[{index}:a]{track_filters(track, channels, end, left, right)}[t{index}]")
             label = f"[t{index}]"
             if delay := track["at_sample"]:
                 # Generate leading silence in blocks instead of buffering the delay in RAM.

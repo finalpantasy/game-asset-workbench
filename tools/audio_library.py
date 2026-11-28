@@ -18,7 +18,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
-from audio_mix import MAX_TRACKS, normalize_session, render, wav_layout
+from audio_mix import MAX_TRACKS, normalize_session, render, scoped_stem, wav_layout
+from audio_session import inspect as inspect_session, load as load_session, validate_known
 
 
 HERE = Path(__file__).resolve().parent
@@ -218,29 +219,38 @@ def accessible(config, row):
     return path
 
 
-def requested_rows(catalog, layout):
+def requested_rows(catalog, layout, root):
     if not isinstance(layout, dict) or layout.keys() - {"clips", "master", "loop", "sample_rate"}:
         raise ValueError("Use a layout with clips plus optional sample_rate, master, and loop")
     clips = layout.get("clips")
     if not isinstance(clips, list) or not 1 <= len(clips) <= MAX_TRACKS:
         raise ValueError(f"Use between 1 and {MAX_TRACKS} clips")
     rows = {row["id"]: row for row in catalog["assets"]}
+    selected = []
     for clip in clips:
-        if not isinstance(clip, dict) or not isinstance(clip.get("id"), str) or clip["id"] not in rows:
-            raise ValueError("Select audio IDs from the current catalog")
-    return [(clip, rows[clip["id"]]) for clip in clips]
+        if not isinstance(clip, dict) or ("id" in clip) == ("file" in clip):
+            raise ValueError("Each clip needs a catalog ID or a project-relative source file")
+        if "id" in clip:
+            if not isinstance(clip["id"], str) or clip["id"] not in rows:
+                raise ValueError("Select audio IDs from the current catalog")
+            selected.append((clip, rows[clip["id"]]))
+        else:
+            path = scoped_stem(clip["file"], root)
+            selected.append(({**clip, "file": path.relative_to(root).as_posix()}, None))
+    return selected
 
 
 def arrange(config, catalog, layout, root, output):
     if output.exists() or not output.is_relative_to(root) or not output.parent.is_dir():
         raise ValueError("Choose a new output folder inside the audio project")
-    selected = requested_rows(catalog, layout)
-    unique = {row["id"]: row for _, row in selected}
+    selected = requested_rows(catalog, layout, root)
+    unique = {row["id"]: row for _, row in selected if row is not None}
     if sum(row["size"] for row in unique.values()) > MAX_COPY:
         raise ValueError("The selected files exceed the 4 GiB import budget")
     with TemporaryDirectory(prefix="gaw-library-", dir=output.parent) as working:
         stage = Path(working)
-        (stage / "stems").mkdir()
+        if unique:
+            (stage / "stems").mkdir()
         files = {}
         for index, row in enumerate(unique.values(), 1):
             source = accessible(config, row)
@@ -249,20 +259,53 @@ def arrange(config, catalog, layout, root, output):
             shutil.copyfile(source, stage / file)
             accessible(config, row)
             files[row["id"]] = file
-        tracks = [{**{k: v for k, v in clip.items() if k != "id"}, "file": files[row["id"]]} for clip, row in selected]
+        tracks = [clip if row is None else
+                  {**{k: v for k, v in clip.items() if k != "id"},
+                   "file": (stage.relative_to(root) / files[row["id"]]).as_posix()} for clip, row in selected]
         spec = {"schema_version": 1, "tracks": tracks,
                 **{k: v for k, v in layout.items() if k != "clips"}}
-        session, _ = normalize_session(spec, stage)
+        session, sources = normalize_session(spec, root)
+        validate_known(session, sources)
         prefix = output.relative_to(root)
-        for track in session["tracks"]:
-            track["file"] = (prefix / track["file"]).as_posix()
+        for track, source in zip(session["tracks"], sources):
+            if source.is_relative_to(stage):
+                track["file"] = (prefix / source.relative_to(stage)).as_posix()
         report = {"clips": len(tracks), "copies": len(files), "sample_rate": session["sample_rate"],
+                  "reused": len({clip["file"] for clip, row in selected if row is None}),
                   "sources": [{"id": row["id"], "library": row["library"], "path": row["path"], "copy": files[row["id"]]}
                               for row in unique.values()]}
         save_json(stage / "mix-session.json", session)
         save_json(stage / "import-report.json", report)
         stage.rename(output)
     return report
+
+
+def revision_path(root, name):
+    if not FOLDER.fullmatch(name):
+        raise ValueError("Select a saved session")
+    expected = root / "sessions" / name / "mix-session.json"
+    resolved = expected.resolve(strict=True)
+    if resolved != expected or not resolved.is_file():
+        raise ValueError("Select a regular saved session")
+    return resolved
+
+
+def revisions(root):
+    parent = root / "sessions"
+    if not parent.is_dir():
+        return []
+    if parent.resolve() != parent:
+        raise ValueError("Use a regular sessions folder")
+    results = []
+    for path in parent.iterdir():
+        if FOLDER.fullmatch(path.name) and path.is_dir():
+            try:
+                file = revision_path(root, path.name)
+                modified = file.stat().st_mtime_ns
+            except (OSError, ValueError):
+                continue
+            results.append((modified, path.name))
+    return [name for _, name in sorted(results, reverse=True)[:200]]
 
 
 class Studio(ThreadingHTTPServer):
@@ -348,6 +391,9 @@ class Browser(BaseHTTPRequestHandler):
                 return
             if route == "":
                 return self.send(HTTPStatus.OK, (HERE / "audio_library.html").read_bytes(), "text/html; charset=utf-8")
+            if route == "studio.js":
+                return self.send(HTTPStatus.OK, (HERE / "audio_library_studio.js").read_bytes(),
+                                 "text/javascript; charset=utf-8")
             if route == "wavesurfer.js":
                 return self.send(HTTPStatus.OK, (HERE / "vendor/wavesurfer-8.1.1.min.js").read_bytes(),
                                  "text/javascript; charset=utf-8")
@@ -355,6 +401,21 @@ class Browser(BaseHTTPRequestHandler):
                 params = {key: query.get(key, [""])[0] for key in ("q", "library", "offset")}
                 return self.send(HTTPStatus.OK, search(self.server.catalog, params["q"], params["library"],
                                                        offset=int(params["offset"] or 0)))
+            if route == "revisions":
+                return self.send(HTTPStatus.OK, {"sessions": revisions(self.server.root)})
+            if route == "open":
+                root = self.server.root
+                path = revision_path(root, query.get("name", [""])[0])
+                return self.send(HTTPStatus.OK, inspect_session(path, root))
+            saved_media = re.fullmatch(r"media/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})/([0-9]{1,2})", route)
+            if saved_media:
+                root = self.server.root
+                _, sources = load_session(revision_path(root, saved_media[1]), root)
+                index = int(saved_media[2])
+                if index >= len(sources):
+                    raise ValueError("Select a clip in the saved session")
+                path = sources[index]
+                return self.stream(path, path.stat().st_size, FORMATS[path.suffix.lower()])
             if route.startswith("audio/") and ASSET.fullmatch(route[6:]):
                 row = next((item for item in self.server.catalog["assets"] if item["id"] == route[6:]), None)
                 if row is None:

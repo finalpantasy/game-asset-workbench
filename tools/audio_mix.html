@@ -218,7 +218,8 @@ function playhead() {
 }
 player.addEventListener("timeupdate", playhead);
 function drawTracks() {
-    const ends = session.tracks.map((t, i) => (t.out_sample ?? trackLengths[i]) - t.in_sample + t.at_sample);
+    const ends = session.tracks.map((t, i) =>
+        t.at_sample + (t.window?.end_sample ?? ((t.out_sample ?? trackLengths[i]) - t.in_sample)) - (t.window?.start_sample ?? 0));
     timelineFrames = Math.max(1, ...ends);
     $("timeline-end").textContent = seconds(timelineFrames).toFixed(3) + " s";
     const solo = session.tracks.some(t => t.solo);
@@ -386,9 +387,11 @@ $("download").addEventListener("click", () => {
     const problem = session.tracks.findIndex((track, i) => {
         const end = track.out_sample ?? trackLengths[i];
         const length = end - track.in_sample;
+        const start = track.window?.start_sample ?? 0, stop = track.window?.end_sample ?? length;
         return !track.name.trim() || length <= 0 || end > trackLengths[i] ||
+            start >= stop || stop > length ||
             Math.max(track.fade_in_samples, track.fade_out_samples) > length ||
-            track.at_sample + length > rate * 1800;
+            track.at_sample + stop - start > rate * 1800;
     });
     if (problem !== -1) {
         active = problem;

@@ -82,6 +82,8 @@ Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new
 
 Set `--audio-library-config` when launching the server. Sync with `gaw_audio_library_sync`, search the resulting catalog with `gaw_audio_library_search`, and prepare a session with `gaw_audio_library_arrange`. Pass the resulting session path to `gaw_audio_mix`. The `gaw_audio_library_add` tool registers project-relative directories. [Audio library setup](audio-library.md)
 
+Use `gaw_audio_session_inspect` and `gaw_audio_session_edit` on saved mix files. The edit tool accepts an ordered recipe of splits, trims, moves, removals, and clip settings and writes a new session. It uses the project root without requiring a library registry. [Timeline edit recipe](audio-library.md#cli-and-mcp)
+
 ### FFIX Capture Review
 
 Call `gaw_vfx_capture_review` with a project-relative `stock` capture directory, an optional `candidate`, and a new `output` directory. The report includes recorded cues, HP or status transitions, and a local `review.html`. Set `cue` to choose the opening alignment or use the default shared outcome cue. `encode_video` uses FFmpeg to export full videos from the local raw frames. [Native capture workflow](../skills/gaw-vfx/SKILL.md#review-native-ffix-captures)
