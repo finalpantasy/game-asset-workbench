@@ -676,7 +676,7 @@ process.stdout.write(JSON.stringify(effect));
                 call(1, "gaw_vfx_flipbook", preset="cast", fps=0, output="invalid"),
                 call(2, "gaw_vfx_flipbook", preset="cast", fps=8, size=64, columns=4, output="flipbook"),
                 call(3, "gaw_vfx_flipbook", preset="vortex", fps=8, size=64, view="3q", output="vortex-flipbook"),
-            ])
+            ], timeout=270)  # The two sequential Chromium bakes each have a 120-second limit.
             self.assertTrue(replies[1]["result"]["isError"])
             self.assertFalse((root / "invalid").exists())
             self.assertFalse(replies[2]["result"].get("isError"), replies[2]["result"])
