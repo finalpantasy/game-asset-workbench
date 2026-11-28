@@ -649,6 +649,33 @@ process.stdout.write(JSON.stringify(effect));
             self.assertGreater(sum(p["floor_contacts"] for p in mcp["particles"]), 0)
             compare(mcp, json.loads(actual.stdout))
 
+    def test_vfx_exports_optional_unity_mesh_and_isolated_namespace(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_particles", preset="vortex", output="unity", unity_mesh=True, csharp_id="Ward_2"),
+                call(2, "gaw_vfx_particles", preset="vortex", output="plain", unity_mesh=False),
+                call(3, "gaw_vfx_particles", preset="vortex", output="invalid", unity_mesh=True, csharp_id="a.b"),
+            ])
+            result = replies[1]["result"]
+            self.assertFalse(result.get("isError"), result)
+            report = result["structuredContent"]["report"]
+            unity = report["unity_mesh"]
+            self.assertEqual(unity["namespace"], "GawVfx.Effect_Ward_2")
+            self.assertEqual(unity["layer_count"], 8)
+            self.assertEqual(unity["max_vertices_per_batch"], 65535)
+            for filename in ("GawParticles.cs", unity["source"]):
+                self.assertIn("namespace GawVfx.Effect_Ward_2", (root / "unity" / filename).read_text(encoding="utf-8"))
+            self.assertEqual(set(unity["textures"]), {"spark", "glow", "ribbon", "ring"})
+            for filename in unity["textures"].values():
+                png_data = (root / "unity" / filename).read_bytes()
+                self.assertEqual(png_data[:8], b"\x89PNG\r\n\x1a\n")
+                self.assertEqual(struct.unpack_from(">IIBB", png_data, 16), (64, 64, 8, 6))
+            self.assertNotIn("unity_mesh", replies[2]["result"]["structuredContent"]["report"])
+            self.assertFalse((root / "plain" / unity["source"]).exists())
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+
     def test_vfx_preview_stage_replays_camera_and_target(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

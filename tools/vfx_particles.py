@@ -11,6 +11,7 @@ import sys
 
 
 from vfx_physics import appearance_at, floor_segments, position_at
+from vfx_unity import mesh_export
 
 ROOT = Path(__file__).resolve().parent
 MAX_PARTICLES = 4096
@@ -335,7 +336,7 @@ def sample_report(index, particle, age, layer):
             "position": position_at(particle, age, layer.get("vortex")), "size": size, "opacity": opacity}
 
 
-def runtime_source(effect):
+def runtime_source(effect, namespace="GawVfx"):
     rows = []
     for p in effect["particles"]:
         data = [p["layer"], p["birth"], p["life"], p["size"], p["drag"],
@@ -344,15 +345,23 @@ def runtime_source(effect):
             data.extend([segment["age"], *segment["origin"], *segment["velocity"], segment["gravity_y"]])
         rows.append('        "' + ",".join(map(str, data)) + '",')
     template = (ROOT / "vfx_particles.cs").read_text(encoding="utf-8")
-    output = template.replace("/* PARTICLE_ROWS */", "\n".join(rows))
+    output = template.replace("namespace GawVfx", "namespace " + namespace, 1)
+    output = output.replace("/* PARTICLE_ROWS */", "\n".join(rows))
 
     def packed(numbers):
         return '        "' + ",".join(map(str, numbers)) + '",'
 
-    layer_rows = {"VORTEX": [], "SIZE": [], "OPACITY": []}
+    layer_rows = {"VORTEX": [], "SIZE": [], "OPACITY": [], "LAYER_INFO": []}
     for layer in effect["layers"]:
         vortex = layer.get("vortex")
         layer_rows["VORTEX"].append(packed([*vortex["center"], vortex["turns"], vortex["decay"]] if vortex else []))
+        name = json.dumps(layer["name"])
+        shape = layer["style"].capitalize()
+        blend = "true" if layer["blend"] == "add" else "false"
+        birth, fade = ["0x" + color[1:] for color in layer["color"]]
+        layer_rows["LAYER_INFO"].append(
+            f"            new LayerInfo({name}, Shape.{shape}, {blend}, {birth}, {fade}, {layer['trail']}),"
+        )
         for channel in ("size", "opacity"):
             points = layer.get("envelope", {}).get(channel, [])
             layer_rows[channel.upper()].append(packed([value for pair in points for value in pair]))
@@ -361,10 +370,15 @@ def runtime_source(effect):
     return output
 
 
-def write_bundle(recipe, output, time, emitter, preview):
+def write_bundle(recipe, output, time, emitter, preview, unity_mesh=False, csharp_id=None):
+    if csharp_id is not None and not re.fullmatch(r"[A-Za-z0-9_]{1,48}", csharp_id):
+        raise ValueError("C# ID must be 1–48 letters, digits, or underscores")
+    namespace = "GawVfx" if csharp_id is None else "GawVfx.Effect_" + csharp_id
     effect = compile_effect(recipe)
     report = review(effect, time, emitter)
     report["preview"] = preview
+    if csharp_id is not None:
+        report["csharp_namespace"] = namespace
     data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe, "preview": preview,
                        "limits": {"emitters": MAX_EMITTERS, "particles": MAX_PARTICLES}}, allow_nan=False)
     html = (ROOT / "vfx_preview.html").read_text(encoding="utf-8")
@@ -376,14 +390,22 @@ def write_bundle(recipe, output, time, emitter, preview):
     files = {
         "effect.json": json.dumps(recipe, indent=2, allow_nan=False),
         "particles.json": json.dumps(effect, indent=2, allow_nan=False),
-        "GawParticles.cs": runtime_source(effect),
+        "GawParticles.cs": runtime_source(effect, namespace),
         "preview.html": html,
-        "vfx-report.json": json.dumps(report, indent=2, allow_nan=False),
     }
+    if unity_mesh:
+        unity_files, report["unity_mesh"] = mesh_export(ROOT, len(effect["layers"]), namespace)
+        files.update(unity_files)
+    files["vfx-report.json"] = json.dumps(report, indent=2, allow_nan=False)
     output.mkdir()
     for name, content in files.items():
-        with (output / name).open("x", encoding="utf-8", newline="\n") as stream:
-            stream.write(content + "\n")
+        path = output / name
+        if isinstance(content, bytes):
+            with path.open("xb") as stream:
+                stream.write(content)
+        else:
+            with path.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(content + "\n")
 
 
 def read_recipe(path):
@@ -431,6 +453,8 @@ def main():
     parser.add_argument("--preview-renderer", choices=["canvas", "webgpu"])
     parser.add_argument("--preview-bloom", type=float, default=0.7, help="Initial WebGPU bloom strength from 0 to 2")
     parser.add_argument("--preview-stage", type=Path, help="Load the WebGPU battle stage and camera from JSON")
+    parser.add_argument("--unity-mesh", action="store_true", help="Export a legacy Unity mesh adapter and shape textures")
+    parser.add_argument("--csharp-id", help="Give this effect a separate C# namespace within GawVfx")
     args = parser.parse_args()
     try:
         recipe = read_recipe(args.recipe) if args.recipe else preset(args.preset)
@@ -439,7 +463,8 @@ def main():
         preview = {"renderer": renderer, "bloom": bloom}
         if args.preview_stage:
             preview["stage"] = read_stage(args.preview_stage)
-        write_bundle(recipe, args.out_dir, args.time, args.emitter, preview)
+        write_bundle(recipe, args.out_dir, args.time, args.emitter, preview,
+                     unity_mesh=args.unity_mesh, csharp_id=args.csharp_id)
     except (OSError, ValueError, RecursionError) as error:
         print(error, file=sys.stderr)
         return 1

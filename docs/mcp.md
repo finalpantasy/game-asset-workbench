@@ -64,6 +64,8 @@ Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, `cast`, or `v
 
 The browser timeline saves layer additions, timing edits, and custom size and opacity keys in **Download recipe**. Pass that file as `recipe` to rebuild the edited effect and its C# sampler through MCP. [Timeline and lifetime keys](../skills/gaw-vfx/SKILL.md#edit-layers-and-lifetime-keys)
 
+Set `unity_mesh` to true to export the legacy Unity mesh adapter and four shape textures. Use a distinct `csharp_id` for each effect compiled into the same assembly. The report gives the source filename, texture filenames, namespace, and vertex limit. [Unity mesh export](../skills/gaw-vfx/SKILL.md#export-meshes-for-legacy-unity)
+
 The `vortex` preset layers tapered ribbons, glows, embers, and shockwave rings. Recipes can use `ribbon` and `ring` styles, `vortex` for signed spin around a world-space center, and `envelope` for size and opacity over normalized particle age. [Recipe fields](../skills/gaw-vfx/SKILL.md#recipe)
 
 Optional `preview_renderer` opens the HTML editor in `canvas` (default) or `webgpu`. Set `preview_bloom` from 0 to 2 to choose the initial WebGPU bloom strength. These settings apply to the live preview. [WebGPU preview](../skills/gaw-vfx/SKILL.md#inspect-bloom-in-the-live-preview)
