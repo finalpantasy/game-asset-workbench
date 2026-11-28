@@ -39,6 +39,8 @@ aside fieldset { margin: 12px 0 0; padding: 10px; border: 1px solid var(--line);
 aside legend { padding: 0 4px; color: var(--accent); }
 aside label { display: flex; justify-content: space-between; align-items: center; gap: 9px; margin: 7px 0; }
 aside input[type=number] { width: 86px; padding: 4px; }
+.export-grid { display: grid; gap: 3px; }
+#bake-message { white-space: normal; }
 aside input[type=color] { padding: 0; width: 46px; height: 26px; }
 #layers { display: flex; flex-wrap: wrap; padding: 0 12px 10px; gap: 14px; }
 #layers label { display: inline-flex; align-items: center; gap: 4px; }
@@ -90,6 +92,16 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
     </section>
     <aside>
         <h2>Edit emitter</h2>
+        <details>
+            <summary>Flipbook export</summary>
+            <div class="export-grid">
+                <label>Frames/sec <input id="bake-fps" type="number" min="1" max="60" value="24"></label>
+                <label>Tile pixels <input id="bake-size" type="number" min="16" max="512" value="192"></label>
+                <label>Columns <input id="bake-columns" type="number" min="1" max="32" value="8"></label>
+                <button id="bake">Download flipbook ZIP</button>
+                <output id="bake-message" role="status"></output>
+            </div>
+        </details>
         <label>Layer <select id="emitter"></select></label>
         <fieldset><legend>Physics</legend>
             <label>Gravity X <input id="gx" type="number" step="any" min="-1000" max="1000"></label>
@@ -109,6 +121,9 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
     </aside>
 </main>
 <script type="application/json" id="effect-data"><!-- EFFECT_DATA --></script>
+<script>
+/* WORKSHOP_RENDERER */
+</script>
 <script>
 "use strict";
 const effect = JSON.parse(document.getElementById("effect-data").textContent);
@@ -136,7 +151,7 @@ stock.addEventListener("error", () => {
 stock.addEventListener("loadedmetadata", () => {
     $("stock-panel").querySelector("figcaption").textContent = "Stock capture";
 });
-let bounds = effect.bounds, playing = true, time = 0, last = null;
+let bounds = VfxRender.bounds(effect), playing = true, time = 0, last = null;
 const visible = effect.layers.map(() => true);
 const fields = ["gx", "gy", "gz", "drag", "size", "birth-color", "fade-color", "blend", "style", "trail"];
 
@@ -159,27 +174,6 @@ function editFields() {
 settings.addEventListener("change", editFields);
 editFields();
 
-function point(particle, age) {
-    const layer = layerAt(particle.layer);
-    const drag = layer.drag ?? 0, power = drag * age;
-    const travel = power < .001 ? age * (1 - power / 2 + power * power / 6) : (1 - Math.exp(-power)) / drag;
-    const fall = power < .001 ? age * age * (.5 - power / 6 + power * power / 24) : (age - travel) / drag;
-    const gravity = layer.gravity ?? [0, 0, 0];
-    return particle.origin.map((v, i) => v + particle.velocity[i] * travel + gravity[i] * fall);
-}
-function measureBounds() {
-    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
-    for (const particle of effect.particles) {
-        const size = layerAt(particle.layer).size;
-        for (const fraction of [0, .25, .5, .75, 1]) {
-            point(particle, particle.life * fraction).forEach((v, i) => {
-                min[i] = Math.min(min[i], v - size);
-                max[i] = Math.max(max[i], v + size);
-            });
-        }
-    }
-    bounds = [min, max];
-}
 for (const id of fields) {
     $(id).addEventListener("input", () => {
         if (fields.some((name) => !$(name).validity.valid || $(name).value === "")) return;
@@ -191,7 +185,7 @@ for (const id of fields) {
         layer.blend = $("blend").value;
         layer.style = $("style").value;
         layer.trail = +$("trail").value;
-        measureBounds();
+        bounds = VfxRender.bounds(effect);
     });
 }
 $("time").max = effect.duration;
@@ -205,65 +199,50 @@ $("play").addEventListener("click", () => {
     playing = !playing;
     $("play").textContent = playing ? "Pause" : "Play";
 });
-$("download").addEventListener("click", () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(recipe, null, 2)], { type: "application/json" }));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "effect-edited.json";
-    a.click();
+function download(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-function colorOf(colors, fraction, alpha) {
-    const c = colors.map((color) => [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16)));
-    const rgb = c[0].map((value, i) => Math.round(value + (c[1][i] - value) * fraction));
-    return "rgba(" + rgb.join(",") + "," + alpha + ")";
 }
+$("download").addEventListener("click", () => {
+    download(new Blob([JSON.stringify(recipe, null, 2)], {type: "application/json"}), "effect-edited.json");
+});
+
+$("bake").addEventListener("click", () => {
+    const message = $("bake-message");
+    message.value = "Baking all layers…";
+    $("bake").disabled = true;
+    requestAnimationFrame(() => setTimeout(() => {
+        try {
+            const baked = VfxRender.bake(effect, {
+                fps: $("bake-fps").valueAsNumber, size: $("bake-size").valueAsNumber,
+                columns: $("bake-columns").valueAsNumber, view: $("view").value,
+            });
+            download(VfxRender.zip(effect, baked), "particle-flipbook.zip");
+            message.value = baked.report.frame_count + " frames exported";
+        } catch (error) {
+            message.value = error.message;
+        } finally {
+            $("bake").disabled = false;
+        }
+    }, 0));
+});
+
 function draw() {
-    const [a, b] = {xy: [0, 1], zy: [2, 1], xz: [0, 2]}[$("view").value];
-    const [low, high] = bounds;
-    const scale = Math.min(canvas.width * .77 / Math.max(high[a] - low[a], .25),
-                           canvas.height * .77 / Math.max(high[b] - low[b], .25)) * Number($("zoom").value);
-    const mid = low.map((value, i) => (value + high[i]) / 2);
-    const project = (p) => [canvas.width / 2 + (p[a] - mid[a]) * scale,
-                            canvas.height / 2 - (p[b] - mid[b]) * scale];
+    const camera = VfxRender.camera(canvas, $("view").value, bounds, Number($("zoom").value));
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = "#141b20";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const anchor = project([0, 0, 0]);
+    const [x, y] = camera.project([0, 0, 0]);
     ctx.strokeStyle = "#344248";
     ctx.beginPath();
-    ctx.moveTo(0, anchor[1]); ctx.lineTo(canvas.width, anchor[1]);
-    ctx.moveTo(anchor[0], 0); ctx.lineTo(anchor[0], canvas.height);
+    ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
+    ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height);
     ctx.stroke();
-    let active = 0;
-    for (const p of effect.particles) {
-        const age = time - p.birth;
-        if (age < 0 || time >= p.birth + p.life || !visible[p.layer]) continue;
-        active++;
-        const layer = layerAt(p.layer);
-        const progress = age / p.life, opacity = (1 - progress) ** 2;
-        const width = Math.max(.5, layer.size * scale);
-        const [x, y] = project(point(p, age));
-        ctx.globalCompositeOperation = (layer.blend ?? "add") === "add" ? "lighter" : "source-over";
-        if ((layer.style ?? "spark") === "spark") {
-            const [tx, ty] = project(point(p, Math.max(0, age - (layer.trail ?? .037))));
-            ctx.strokeStyle = colorOf(layer.color, progress, opacity);
-            ctx.fillStyle = ctx.strokeStyle;
-            ctx.lineWidth = width;
-            ctx.lineCap = "round";
-            if (Math.hypot(x - tx, y - ty) < .5) {
-                ctx.fillRect(x - width / 2, y - width / 2, width, width);
-            } else {
-                ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(x, y); ctx.stroke();
-            }
-        } else {
-            const gradient = ctx.createRadialGradient(x, y, 0, x, y, width);
-            gradient.addColorStop(0, colorOf(layer.color, progress, opacity));
-            gradient.addColorStop(1, colorOf(layer.color, progress, 0));
-            ctx.fillStyle = gradient;
-            ctx.fillRect(x - width, y - width, width * 2, width * 2);
-        }
-    }
+    const active = VfxRender.draw(ctx, effect, time, camera, visible);
     $("clock").value = time.toFixed(3) + " s";
     $("count").value = active + " active";
     $("time").value = time;

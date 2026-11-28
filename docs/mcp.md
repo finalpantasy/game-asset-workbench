@@ -62,6 +62,8 @@ Pass an optional `strokes` path to a Paint and Clone recipe at the full scene si
 
 Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, or `cast`) or a project-relative `recipe`, plus a new `output` directory. Optional `time` reports the first 32 active particle positions at that time in seconds. Set `emitter` to sample a named layer. The bundle contains the editable recipe, baked particle births, a browser editor, a C# sampler, and a report with total and peak active particles. [Authoring workflow and recipe fields](../skills/gaw-vfx/SKILL.md)
 
+Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, or `xz`. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
+
 ## Rigging and character export
 
 Call `gaw_sculpt` with a project-relative `model`, `recipe`, and new `output` folder. It returns the edited GLB, a replay recipe, and a report covering changed vertices, triangle facing, and preserved asset data. Add `review_clip` and optional `review_samples` to compare before and after edge strain across that animation. The same recipe opens in Mark & Fix. [Brush schema and desktop controls](../skills/gaw/references/mark-and-fix.md#shape-recipes)

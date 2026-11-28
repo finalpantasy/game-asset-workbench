@@ -251,6 +251,7 @@ def write_bundle(recipe, output, time, emitter):
     report = review(effect, time, emitter)
     data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe}, allow_nan=False)
     html = (ROOT / "vfx_preview.html").read_text(encoding="utf-8")
+    html = html.replace("/* WORKSHOP_RENDERER */", (ROOT / "vfx_render.js").read_text(encoding="utf-8"))
     html = html.replace("<!-- EFFECT_DATA -->", data.replace("<", "\\u003c"))
     files = {
         "effect.json": json.dumps(recipe, indent=2, allow_nan=False),
@@ -265,6 +266,14 @@ def write_bundle(recipe, output, time, emitter):
             stream.write(content + "\n")
 
 
+def read_recipe(path):
+    with path.open("rb") as stream:
+        data = stream.read(MAX_RECIPE_BYTES + 1)
+    if len(data) > MAX_RECIPE_BYTES:
+        raise ValueError("Effect recipe must be at most 256 KiB")
+    return json.loads(data)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -275,14 +284,7 @@ def main():
     parser.add_argument("--emitter", help="Limit position samples to a named emitter")
     args = parser.parse_args()
     try:
-        if args.recipe:
-            with args.recipe.open("rb") as stream:
-                data = stream.read(MAX_RECIPE_BYTES + 1)
-            if len(data) > MAX_RECIPE_BYTES:
-                raise ValueError("Effect recipe must be at most 256 KiB")
-            recipe = json.loads(data)
-        else:
-            recipe = preset(args.preset)
+        recipe = read_recipe(args.recipe) if args.recipe else preset(args.preset)
         write_bundle(recipe, args.out_dir, args.time, args.emitter)
     except (OSError, ValueError, RecursionError) as error:
         print(error, file=sys.stderr)

@@ -27,3 +27,13 @@ The root contains schema_version 1, seed, duration in seconds, and emitters. Eac
 - Use spark for a streak or glow for a soft card, with add or alpha blending. Set trail in seconds for streaks. Layer dimmer glows under sharper particles and check that the action stays readable.
 
 The preview draws the particle recipe, including its gravity and drag. Engine rendering still needs your material and renderer. GawParticles.TrySample returns layer index, position, size, lifetime progress, and opacity from the same births. Layer colors and blending are in particles.json. The optional time report lets an MCP client check the same pose numerically.
+
+
+## Export a flipbook
+
+Choose Front, Side, or Top in the browser. Open **Flipbook export**, then set the frame rate, tile size, and columns. The ZIP includes the edited recipe, transparent PNGs, and timed manifests. Export fits the full effect and keeps the world origin at the same pixel in each tile. It includes every emitter, including layers hidden for inspection.
+
+    python tools/vfx_flipbook.py --recipe effect.json --fps 24 --size 192 --columns 8 --out-dir effect-flipbook
+    gaw sprite-frames effect-flipbook/pass-01-add.json --out effect-flipbook/particles.tres
+
+The command and MCP tool use installed Chromium, Chrome, or Edge. Set GAW_CHROMIUM to the browser executable if it lives outside the standard locations. Each manifest also works with gaw_sprite_frames. For mixed blends, play the sheets together in flipbook.json order. Use an additive material for add sheets and a straight-alpha material for alpha sheets. Position the sprite with pivot_pixels as its origin.
