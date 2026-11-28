@@ -1,0 +1,570 @@
+use crate::scenepatch::{self, Preview, Raster, Settings};
+use crate::theme;
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use image::{DynamicImage, GrayImage, Luma};
+use std::path::{Path, PathBuf};
+use std::sync::{mpsc, Arc};
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum View {
+    #[default]
+    Source,
+    Patch,
+    Mask,
+    Result,
+}
+
+struct Layer {
+    name: String,
+    raster: Arc<Raster>,
+    texture: egui::TextureHandle,
+}
+
+type JobResult = Result<(Arc<Preview>, Option<PathBuf>), String>;
+
+#[derive(Default)]
+pub(super) struct PatchPage {
+    layers: [Option<Layer>; 2],
+    mask: Option<GrayImage>,
+    mask_texture: Option<egui::TextureHandle>,
+    settings: Settings,
+    samples: [String; 2],
+    view: View,
+    one_to_one: bool,
+    light_matte: bool,
+    brush: u32,
+    opacity: u8,
+    erase: bool,
+    last_point: Option<Pos2>,
+    worker: Option<mpsc::Receiver<JobResult>>,
+    result: Option<(Arc<Preview>, egui::TextureHandle)>,
+    error: Option<String>,
+    saved: Option<PathBuf>,
+}
+
+fn texture(ctx: &egui::Context, name: &str, image: image::RgbaImage) -> egui::TextureHandle {
+    let limit = ctx.input(|input| input.max_texture_side).min(8192) as u32;
+    let size = image.width().max(image.height());
+    let image = if size > limit {
+        let ratio = f64::from(limit) / f64::from(size);
+        let scale = |n| (f64::from(n) * ratio).round().max(1.0) as u32;
+        image::imageops::resize(
+            &image,
+            scale(image.width()),
+            scale(image.height()),
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        image
+    };
+    ctx.load_texture(
+        name,
+        egui::ColorImage::from_rgba_unmultiplied(
+            [image.width() as usize, image.height() as usize],
+            image.as_raw(),
+        ),
+        egui::TextureOptions::NEAREST,
+    )
+}
+
+impl PatchPage {
+    pub(super) fn new() -> Self {
+        Self {
+            brush: 24,
+            opacity: 255,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn startup(
+        &mut self,
+        ctx: &egui::Context,
+        args: &crate::Args,
+    ) -> Result<(), String> {
+        self.settings = Settings::from_args(args)?;
+        for (field, rect) in self
+            .samples
+            .iter_mut()
+            .zip([self.settings.source_sample, self.settings.patch_sample])
+        {
+            if let Some(rect) = rect {
+                *field = rect.map(|v| v.to_string()).join(",");
+            }
+        }
+        for (i, flag) in ["--patch-source", "--patch-image"].into_iter().enumerate() {
+            if let Some(path) = args.opt(flag) {
+                self.open(ctx, i, Path::new(path))?;
+            }
+        }
+        if let Some(path) = args.opt("--mask") {
+            self.load_mask(Path::new(path))?;
+        }
+        let out = args.opt("--patch-out").map(PathBuf::from);
+        if out.is_some() || args.flag("--patch-preview") {
+            self.start(ctx, out, false)?;
+        }
+        Ok(())
+    }
+
+    fn invalidate(&mut self) {
+        self.result = None;
+        self.saved = None;
+        self.error = None;
+        if self.view == View::Result {
+            self.view = View::Source;
+        }
+    }
+
+    fn open(&mut self, ctx: &egui::Context, i: usize, path: &Path) -> Result<(), String> {
+        let raster = Arc::new(Raster::open(path)?);
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        let size = raster.pixels.dimensions();
+        let tex = texture(
+            ctx,
+            &name,
+            DynamicImage::ImageRgba16(raster.pixels.clone()).into_rgba8(),
+        );
+        self.layers[i] = Some(Layer {
+            name,
+            raster,
+            texture: tex,
+        });
+        self.invalidate();
+        if i == 1
+            && self
+                .mask
+                .as_ref()
+                .is_none_or(|mask| mask.dimensions() != size)
+        {
+            self.mask = Some(GrayImage::new(size.0, size.1));
+            self.mask_texture = None;
+        }
+        Ok(())
+    }
+
+    pub(super) fn browse(&mut self, ctx: &egui::Context, layer: usize) {
+        if self.busy() {
+            return;
+        }
+        let titles = ["Open source scene PNG", "Open replacement PNG"];
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title(titles[layer])
+            .add_filter("PNG", &["png"])
+            .pick_file()
+        {
+            self.error = self.open(ctx, layer, &path).err();
+        }
+    }
+
+    fn load_mask(&mut self, path: &Path) -> Result<(), String> {
+        let patch = self.layers[1].as_ref().ok_or("Open a replacement first")?;
+        let size = patch.raster.pixels.dimensions();
+        let image = scenepatch::open_mask(path)?;
+        let [x, y] = self.settings.at;
+        let masks_scene = self.layers[0]
+            .as_ref()
+            .is_some_and(|scene| scene.raster.pixels.dimensions() == image.dimensions());
+        let image = if image.dimensions() == size {
+            image
+        } else if masks_scene
+            && x.checked_add(size.0)
+                .is_some_and(|end| end <= image.width())
+            && y.checked_add(size.1)
+                .is_some_and(|end| end <= image.height())
+        {
+            image::imageops::crop_imm(&image, x, y, size.0, size.1).to_image()
+        } else {
+            return Err(
+                "Use a mask the size of the patch or the source with the patch placed inside it"
+                    .into(),
+            );
+        };
+        self.invalidate();
+        self.mask = Some(image);
+        self.mask_texture = None;
+        self.view = View::Mask;
+        Ok(())
+    }
+
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        out: Option<PathBuf>,
+        export_only: bool,
+    ) -> Result<(), String> {
+        let [Some(scene), Some(patch)] = &self.layers else {
+            return Err("Open a scene and a replacement PNG".into());
+        };
+        let source = scene.raster.clone();
+        let patch = patch.raster.clone();
+        let mask = self.mask.clone().ok_or("Import or paint a mask")?;
+        let mut settings = self.settings;
+        let parse = |text: &str| {
+            (!text.trim().is_empty())
+                .then(|| scenepatch::coordinates(text))
+                .transpose()
+        };
+        settings.source_sample = parse(&self.samples[0])?;
+        settings.patch_sample = parse(&self.samples[1])?;
+        let previous = if export_only {
+            Some(
+                self.result
+                    .as_ref()
+                    .ok_or("Preview the current patch before exporting")?
+                    .0
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        let (sender, receiver) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = (|| {
+                let preview = match previous {
+                    Some(preview) => preview,
+                    None => Arc::new(scenepatch::render(&source, &patch, &mask, settings)?),
+                };
+                if let Some(out) = &out {
+                    scenepatch::save(out, &source, &preview)?;
+                }
+                Ok((preview, out))
+            })();
+            let _ = sender.send(result);
+            ctx.request_repaint();
+        });
+        self.worker = Some(receiver);
+        self.error = None;
+        Ok(())
+    }
+
+    fn receive(&mut self, ctx: &egui::Context) {
+        let Some(worker) = &self.worker else { return };
+        let result = match worker.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("The patch job stopped before returning a result".into())
+            }
+        };
+        self.worker = None;
+        match result {
+            Ok((preview, saved)) => {
+                if self
+                    .result
+                    .as_ref()
+                    .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &preview))
+                {
+                    let display = texture(ctx, "Scene patch preview", preview.image.to_rgba8());
+                    self.result = Some((preview, display));
+                }
+                self.saved = saved;
+                self.view = View::Result;
+            }
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    pub(super) fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub(super) fn summary(&self) -> Option<String> {
+        let report = &self.result.as_ref()?.0.report;
+        Some(format!(
+            "scene patch: {} pixels changed, {} protected; export {}",
+            report.changed_pixels,
+            report.protected_pixels,
+            if self.saved.is_some() {
+                "verified"
+            } else {
+                "pending"
+            }
+        ))
+    }
+
+    fn controls(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("scene-patch-controls").resizable(false).default_width(294.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.add_enabled_ui(!self.busy(), |ui| {
+                    ui.heading("Layers");
+                    for (index, label) in ["Source", "Replacement"].into_iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            if ui.button(format!("Open {label}…")).clicked() {
+                                self.browse(ctx, index);
+                            }
+                            if let Some(layer) = &self.layers[index] {
+                                ui.add(egui::Label::new(&layer.name).truncate()).on_hover_text(&layer.name);
+                            }
+                        });
+                    }
+                    ui.separator();
+                    ui.heading("Placement");
+                    ui.horizontal(|ui| {
+                        let x = ui.add(egui::DragValue::new(&mut self.settings.at[0]).prefix("X ").suffix(" px"));
+                        let y = ui.add(egui::DragValue::new(&mut self.settings.at[1]).prefix("Y ").suffix(" px"));
+                        if x.changed() || y.changed() { self.invalidate(); }
+                    });
+                    ui.separator();
+                    ui.heading("Mask");
+                    ui.add_enabled_ui(self.layers[1].is_some(), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Import…").clicked() {
+                                if let Some(path) = rfd::FileDialog::new().add_filter("Grayscale PNG", &["png"]).pick_file() {
+                                    self.error = self.load_mask(&path).err();
+                                }
+                            }
+                            for (label, value) in [("Fill", 255), ("Clear", 0)] {
+                                if ui.button(label).clicked() {
+                                    if let Some(mask) = &mut self.mask { mask.as_mut().fill(value); }
+                                    self.mask_texture = None;
+                                    self.invalidate();
+                                    self.view = View::Mask;
+                                }
+                            }
+                        });
+                        if self.view == View::Mask {
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(&mut self.erase, false, "Paint");
+                                ui.selectable_value(&mut self.erase, true, "Erase");
+                                ui.add(egui::DragValue::new(&mut self.brush).range(1..=256).prefix("Radius ").suffix(" px"));
+                            });
+                            if !self.erase {
+                                ui.add(egui::Slider::new(&mut self.opacity, 1..=255).text("Mask weight"));
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.heading("Color match");
+                    if ui.add(egui::Slider::new(&mut self.settings.strength, 0.0..=1.0)
+                        .max_decimals(2).text("Strength")).changed()
+                    {
+                        self.invalidate();
+                    }
+                    ui.collapsing("Choose color samples", |ui| {
+                        ui.label("Choose the same material in each image. Enter X, Y, width, height in pixels.");
+                        for (i, label) in ["Source sample", "Replacement sample"].into_iter().enumerate() {
+                            ui.label(label);
+                            if ui.add(egui::TextEdit::singleline(&mut self.samples[i]).hint_text("Automatic")).changed() {
+                                self.invalidate();
+                            }
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(self.layers.iter().all(Option::is_some), egui::Button::new("Preview patch")).clicked() {
+                            self.error = self.start(ctx, None, false).err();
+                        }
+                        if ui.add_enabled(self.result.is_some(), egui::Button::new("Export…")).clicked() {
+                            if let Some(path) = rfd::FileDialog::new().set_title("New export folder").set_file_name("scene-patch").save_file() {
+                                self.error = self.start(ctx, Some(path), true).err();
+                            }
+                        }
+                    });
+                });
+                if self.busy() {
+                    ui.label("Processing scene patch…");
+                    ui.spinner();
+                }
+                if let Some((preview, _)) = &self.result {
+                    let report = &preview.report;
+                    ui.separator();
+                    ui.label(format!("{} pixels changed", report.changed_pixels));
+                    ui.label(format!("{} pixels protected", report.protected_pixels));
+                    let [a, b] = report.chroma_shift_ab;
+                    ui.label(format!("Chroma adjustment a* {a:+.1}   b* {b:+.1}"));
+                }
+                if let Some(saved) = &self.saved {
+                    ui.label("Exported and verified").on_hover_text(saved.display().to_string());
+                }
+                if let Some(error) = &self.error {
+                    ui.colored_label(theme::RED, error);
+                }
+            });
+        });
+    }
+
+    fn paint(&mut self, point: Pos2, dragging: bool) {
+        let Some(mask) = &mut self.mask else { return };
+        let radius = self.brush.max(1) as f32;
+        let previous = self.last_point.unwrap_or(point);
+        let steps = ((point.distance(previous) / (radius * 0.4)).ceil() as usize).max(1);
+        let value = if self.erase { 0 } else { self.opacity };
+        for step in 0..=steps {
+            let center = previous.lerp(point, step as f32 / steps as f32);
+            let left = ((center.x - radius).floor() as u32).min(mask.width());
+            let top = ((center.y - radius).floor() as u32).min(mask.height());
+            let right = ((center.x + radius).ceil() as u32).min(mask.width());
+            let bottom = ((center.y + radius).ceil() as u32).min(mask.height());
+            for y in top..bottom {
+                for x in left..right {
+                    if center.distance_sq(Pos2::new(x as f32 + 0.5, y as f32 + 0.5))
+                        <= radius * radius
+                    {
+                        mask.put_pixel(x, y, Luma([value]));
+                    }
+                }
+            }
+        }
+        self.last_point = dragging.then_some(point);
+        self.mask_texture = None;
+        self.invalidate();
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let index = usize::from(self.view == View::Patch);
+        let Some(layer) = &self.layers[index] else {
+            ui.centered_and_justified(|ui| ui.label("Open a source scene and a replacement PNG."));
+            return;
+        };
+        let native = Vec2::new(
+            layer.raster.pixels.width() as f32,
+            layer.raster.pixels.height() as f32,
+        );
+        let id = if self.view == View::Result {
+            self.result
+                .as_ref()
+                .map(|(_, texture)| texture.id())
+                .unwrap_or_else(|| layer.texture.id())
+        } else {
+            layer.texture.id()
+        };
+        let fit = (ui.available_width() / native.x).min((ui.available_height() - 24.0) / native.y);
+        let scale = if self.one_to_one {
+            1.0 / ctx.pixels_per_point()
+        } else {
+            fit.clamp(0.01, 2.0)
+        };
+        let (display, response) = ui.allocate_exact_size(native * scale, Sense::click_and_drag());
+        let matte = if self.light_matte {
+            Color32::from_gray(220)
+        } else {
+            Color32::from_gray(28)
+        };
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        ui.painter().rect_filled(display, 0.0, matte);
+        ui.painter().image(id, display, uv, Color32::WHITE);
+        if let Some(pointer) = response.hover_pos() {
+            let point = (pointer - display.min) / scale;
+            ui.label(format!("X {}   Y {} px", point.x as u32, point.y as u32));
+        }
+        if index != 0 {
+            return;
+        }
+        let Some(mask) = &self.mask else { return };
+        let at = self.settings.at;
+        let placement = Rect::from_min_size(
+            display.min + Vec2::new(at[0] as f32, at[1] as f32) * scale,
+            Vec2::new(mask.width() as f32, mask.height() as f32) * scale,
+        );
+        if self.view == View::Mask {
+            if self.mask_texture.is_none() {
+                let step = mask.width().max(mask.height()).div_ceil(1280);
+                let overlay = image::RgbaImage::from_fn(
+                    mask.width().div_ceil(step),
+                    mask.height().div_ceil(step),
+                    |x, y| {
+                        image::Rgba([
+                            50,
+                            205,
+                            200,
+                            (u16::from(mask.get_pixel(x * step, y * step)[0]) * 156 / 255) as u8,
+                        ])
+                    },
+                );
+                self.mask_texture = Some(texture(ctx, "Scene mask", overlay));
+            }
+            let painter = ui
+                .painter()
+                .with_clip_rect(display.intersect(ui.clip_rect()));
+            painter.image(
+                self.mask_texture.as_ref().unwrap().id(),
+                placement,
+                uv,
+                Color32::WHITE,
+            );
+            painter.rect_stroke(
+                placement,
+                0.0,
+                Stroke::new(1.5, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+            if let Some(pos) = response.hover_pos().filter(|p| placement.contains(*p)) {
+                painter.circle_stroke(
+                    pos,
+                    self.brush.max(1) as f32 * scale,
+                    Stroke::new(1.3, Color32::WHITE),
+                );
+            }
+            let pressed = response.clicked() || response.dragged();
+            if !self.busy() && pressed {
+                if let Some(pos) = response
+                    .interact_pointer_pos()
+                    .filter(|p| placement.contains(*p) && display.contains(*p))
+                {
+                    self.paint(
+                        Pos2::ZERO + (pos - placement.min) / scale,
+                        response.dragged(),
+                    );
+                    ctx.request_repaint();
+                } else {
+                    self.last_point = None;
+                }
+            } else {
+                self.last_point = None;
+            }
+        }
+    }
+
+    pub(super) fn show(&mut self, ctx: &egui::Context) {
+        self.receive(ctx);
+        self.controls(ctx);
+        let native = self.layers[usize::from(self.view == View::Patch)]
+            .as_ref()
+            .is_some_and(|layer| {
+                layer.texture.size()
+                    == [
+                        layer.raster.pixels.width() as usize,
+                        layer.raster.pixels.height() as usize,
+                    ]
+            });
+        if !native {
+            self.one_to_one = false;
+        }
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("Scene Patch");
+                for (view, label, enabled) in [
+                    (View::Source, "Before", true),
+                    (View::Patch, "Replacement", self.layers[1].is_some()),
+                    (View::Mask, "Mask", self.mask.is_some()),
+                    (View::Result, "Result", self.result.is_some()),
+                ] {
+                    ui.add_enabled_ui(enabled, |ui| { ui.selectable_value(&mut self.view, view, label); });
+                }
+                ui.separator();
+                ui.selectable_value(&mut self.one_to_one, false, "Fit");
+                ui.add_enabled_ui(native, |ui| { ui.selectable_value(&mut self.one_to_one, true, "100%"); });
+                ui.selectable_value(&mut self.light_matte, false, "Dark matte");
+                ui.selectable_value(&mut self.light_matte, true, "Light matte");
+            });
+            ui.separator();
+            if self.view == View::Mask {
+                ui.label("Paint the selection inside the replacement outline. White in the mask applies the full patch.");
+            }
+            if self.one_to_one {
+                egui::ScrollArea::both().show(ui, |ui| self.canvas(ui, ctx));
+            } else {
+                self.canvas(ui, ctx);
+            }
+        });
+    }
+}

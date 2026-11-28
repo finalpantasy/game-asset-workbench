@@ -82,6 +82,39 @@ def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
 
 
 class McpTest(unittest.TestCase):
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_scene_patch_exports_pixels_and_a_replayable_mask(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            png(root / "source.png", 6, [132, 98, 67, 255] * 24, 6, 4)
+            png(root / "patch.png", 6, [175, 76, 145, 255] * 6, 3, 2)
+            png(root / "mask.png", 0, [0, 128, 255, 255, 255, 0], 3, 2)
+            inputs = ["source.png", "patch.png", "mask.png"]
+            original = [(root / name).read_bytes() for name in inputs]
+            options = dict(source=inputs[0], patch=inputs[1], mask=inputs[2], at="2,1")
+            replies = self.exchange(root, [
+                call(1, "gaw_scene_patch", output="matched", **options),
+                call(2, "gaw_scene_patch", output="matched", **options),
+                call(3, "gaw_scene_patch", output="invalid", source_sample="0,0,2,2", **options),
+                call(4, "gaw_scene_patch", output="outside", **{**options, "at": "5,1"}),
+            ], NATIVE)
+            answer = replies[1]["result"]["structuredContent"]
+            report = answer["report"]
+            self.assertTrue(report["readback_verified"])
+            self.assertEqual(report["changed_pixels"], 4)
+            self.assertEqual(report["protected_pixels"], 20)
+            self.assertEqual((report["alpha_changes"], report["changed_outside_mask"]), (0, 0))
+            self.assertLess(report["chroma_shift_ab"][0], 0)
+            self.assertGreater(report["chroma_shift_ab"][1], 0)
+            self.assertEqual(set(answer["artifacts"]), {
+                "matched/scene.png", "matched/mask.png", "matched/scene-patch.json",
+            })
+            for i in (2, 3, 4):
+                self.assertTrue(replies[i]["result"]["isError"], replies[i])
+            self.assertFalse((root / "invalid").exists())
+            self.assertFalse((root / "outside").exists())
+            self.assertEqual([(root / name).read_bytes() for name in inputs], original)
+
     def exchange(self, root, messages, native=None, launch=(), timeout=30, *, catalog=None):
         argv = [sys.executable, "-B", str(SERVER), "--root", str(root)]
         if native:
@@ -146,7 +179,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 41)
+            self.assertEqual(self.check_tool_schema(root), 42)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),
