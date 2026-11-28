@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{Seek, SeekFrom};
 use std::path::Path;
 use wb_core::glb::read_metadata_with_bin;
+pub(crate) mod mask;
 mod usage;
 
 struct Image {
@@ -79,7 +80,14 @@ fn describe(doc: &Value, bin: Option<u64>, image: &Value, index: usize) -> Resul
     Ok(row)
 }
 
-pub fn run(args: &Args) -> Result<(), String> {
+pub fn run(args: &Args) -> Result<u8, String> {
+    match args.0.split_first() {
+        Some((command, rest)) if command == "check" => mask::run(rest),
+        _ => run_model(args).map(|()| 0),
+    }
+}
+
+fn run_model(args: &Args) -> Result<(), String> {
     let (mut input, mut selected, mut output) = (None, None, None);
     let mut as_json = false;
     let mut with_usage = false;

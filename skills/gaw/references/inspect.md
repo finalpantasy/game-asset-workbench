@@ -160,6 +160,22 @@ Paint a copy of the PNG and use its index to put it back. Run `gaw swap Zidane-i
 
 Each texture row in `gaw compare Zidane-idle.glb edited.glb --json` gives the image index in each file and the changed-pixel count. Compare pairs exact names. If several images share a name, it pairs them in the order they appear in each file.
 
+## Check paint against a Mark & Fix mask
+
+Extract the original sheet, paint a full-size copy, and use the exported `mask-SHEET.png` before calling `gaw swap`.
+
+```sh
+gaw textures check original.png painted.png --mask mask-SHEET.png --require-change --json
+```
+
+Use three static PNGs with matching dimensions. Every nonzero pixel in the decoded 8-bit grayscale mask permits a change there, so even partial brush coverage counts as permission to edit that pixel. GAW compares decoded RGBA samples and retains 16-bit precision when needed. Alpha is protected unless you pass `--allow-alpha`. Use `--require-change` to catch a missing edit.
+
+Exit code 0 passes. Code 2 reports a mask, alpha, or change violation with the measured counts. Invalid inputs return 1. JSON bounds use `[left, top, right_exclusive, bottom_exclusive]` in image coordinates. An empty region has a null box.
+
+Open **Safe swap**. Choose the original GLB, the texture, and the painted PNG, then use **Choose mask**. The result shows pixel counts and coordinates, and the texture view outlines the affected area when the mask or alpha check fails, so you can return to the paint editor before saving. Use **Recheck** after repainting the same PNG on disk. An MCP client can call `gaw_texture_mask_check` for the same report. [GAW MCP setup](../../../docs/mcp.md)
+
+![Safe swap shows 32 pixels outside the mask and outlines them on the crate texture](../../../docs/screenshots/safe-swap-mask.png)
+
 ## swap: new paint, nothing else
 
 `gaw swap in.glb --image NAME --png painted.png --out new.glb` replaces one texture and verifies every other byte block, the JSON and every mesh are identical. The PNG must have the same shape as the texture it replaces; any size works. It never overwrites and refuses an output outside the workspace folder. Read the "changed pixels by part" list: paint landing on parts you did not mean to touch is the usual failure, and it comes from shared texels (see `uv`).

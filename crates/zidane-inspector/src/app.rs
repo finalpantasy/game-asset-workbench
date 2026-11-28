@@ -129,13 +129,14 @@ struct App {
     want_texture: Option<String>,
 
     swap_png: Option<PathBuf>,
+    swap_mask: Option<crate::texturecmd::mask::MaskCheck>,
     swap_image: Option<usize>,
     want_swap_name: Option<String>,
     swap: Option<Arc<doc::SwapResult>>,
     swap_running: bool,
     swap_error: Option<String>,
-    /// Base file, image and PNG of the last swap started, so each is run once.
-    swap_started: Option<(usize, usize, PathBuf)>,
+    /// Inputs of the last swap started, so each selection is run once.
+    swap_started: Option<doc::SwapKey>,
     swap_saved: Option<PathBuf>,
     swap_view: SwapView,
     vp_swap: Viewport,
@@ -173,9 +174,76 @@ struct App {
     mark: markpage::Mark,
 }
 
+fn show_swap_mask_report(
+    ui: &mut egui::Ui,
+    result: Option<&Result<crate::texturecmd::mask::Report, String>>,
+) -> bool {
+    let Some(result) = result else { return true };
+    let report = match result {
+        Ok(report) => report,
+        Err(error) => {
+            ui.label(RichText::new("Paint mask could not be checked").strong().color(theme::RED));
+            ui.label(error);
+            return false;
+        }
+    };
+    let passed = report.violations.is_empty();
+    let (label, color) = if passed {
+        ("Paint mask passed", theme::GREEN)
+    } else {
+        ("Paint mask failed", theme::RED)
+    };
+    pill(ui, label, color);
+    ui.label(format!("Changed inside mask: {} px", report.changed_inside_mask));
+    for (label, region) in [
+        ("Outside mask", &report.changed_outside_mask),
+        ("Alpha changes", &report.alpha_changes),
+    ] {
+        ui.label(format!("{label}: {} px", region.pixels));
+        if let Some([left, top, right, bottom]) = region.bbox {
+            ui.label(format!("x {left}–{}, y {top}–{}", right - 1, bottom - 1));
+        }
+    }
+    for violation in &report.violations {
+        let message = match *violation {
+            "outside_mask" => "Keep all paint inside the marked area.",
+            "alpha" => "Keep transparency unchanged or allow alpha edits.",
+            "no_change" => "Apply an edit before saving.",
+            _ => continue,
+        };
+        ui.label(message);
+    }
+    passed
+}
+
+fn draw_swap_mask_bounds(painter: &egui::Painter, target: Rect, report: &crate::texturecmd::mask::Report) {
+    let region = if report.violations.contains(&"outside_mask") {
+        &report.changed_outside_mask
+    } else if report.violations.contains(&"alpha") {
+        &report.alpha_changes
+    } else {
+        return;
+    };
+    let Some([left, top, right, bottom]) = region.bbox else { return };
+    let [width, height] = report.dimensions;
+    let to_screen = |x, y| Pos2::new(
+        target.min.x + target.width() * x as f32 / width as f32,
+        target.min.y + target.height() * y as f32 / height as f32,
+    );
+    let bounds = Rect::from_min_max(to_screen(left, top), to_screen(right, bottom));
+    painter.rect_stroke(bounds.expand(2.0), CornerRadius::same(2),
+        Stroke::new(3.0, Color32::BLACK), egui::StrokeKind::Outside);
+    painter.rect_stroke(bounds.expand(2.0), CornerRadius::same(2),
+        Stroke::new(2.0, theme::RED), egui::StrokeKind::Inside);
+}
+
 pub fn run(args: &Args) -> Result<(), String> {
     if args.flag("--image-index") && args.flag("--image") {
         return Err("select one image by name or index".into());
+    }
+    let mask_path = args.opt("--mask").filter(|path| !path.starts_with("--"));
+    if args.flag("--mask") && mask_path.is_none() {
+        return Err("--mask requires a PNG path".into());
     }
     let swap_index = if args.flag("--image-index") {
         Some(args.opt("--image-index").and_then(|s| s.parse().ok()).ok_or("--image-index requires a nonnegative integer")?)
@@ -272,6 +340,11 @@ pub fn run(args: &Args) -> Result<(), String> {
         drag_from: None,
         want_texture: args.opt("--texture").map(str::to_owned),
         swap_png: args.opt("--png").map(PathBuf::from),
+        swap_mask: mask_path.map(|path| crate::texturecmd::mask::MaskCheck {
+            path: PathBuf::from(path),
+            allow_alpha: args.flag("--allow-alpha"),
+            require_change: args.flag("--require-change"),
+        }),
         swap_image: swap_index,
         want_swap_name: args.opt("--image").map(str::to_owned),
         swap: None,
@@ -2129,14 +2202,14 @@ impl App {
         if let Some(b) = &base {
             // Start the swap once per base file, texture and PNG.
             if let (Some(png), Some(img)) = (&self.swap_png, self.swap_image) {
-                let key = (Arc::as_ptr(b) as usize, img, png.clone());
+                let key = (Arc::as_ptr(b) as usize, img, png.clone(), self.swap_mask.clone());
                 if self.swap_started.as_ref() != Some(&key) {
-                    self.swap_started = Some(key);
+                    self.swap_started = Some(key.clone());
                     self.swap = None;
                     self.swap_error = None;
                     self.swap_saved = None;
                     self.swap_running = true;
-                    doc::spawn_swap(self.tx.clone(), ctx.clone(), b.clone(), img, png.clone(), self.parts.clone());
+                    doc::spawn_swap(self.tx.clone(), ctx.clone(), b.clone(), key, self.parts.clone());
                 }
             }
         }
@@ -2230,6 +2303,11 @@ impl App {
             painter.rect_filled(r, CornerRadius::same(10), Color32::from_rgb(0x12, 0x14, 0x18));
             if let Some(h) = handle {
                 painter.image(h.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                if view != SwapView::Before {
+                    if let Some(Ok(report)) = result.as_ref().and_then(|r| r.mask_report.as_ref()) {
+                        draw_swap_mask_bounds(&painter, r, report);
+                    }
+                }
             }
             let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
             if self.swap_png.is_none() || hovering {
@@ -2282,6 +2360,8 @@ impl App {
             }
         });
         ui.add_space(8.0);
+        self.swap_mask_panel(ui);
+        ui.add_space(8.0);
         card(ui, "Result", |ui| {
             if self.swap_running {
                 ui.horizontal(|ui| {
@@ -2294,11 +2374,20 @@ impl App {
                 ui.label(RichText::new(e).color(theme::RED));
                 return;
             }
-            let Some(r) = result.filter(|r| Some(r.image) == self.swap_image && Some(&r.png) == self.swap_png.as_ref()) else {
+            let Some(r) = result.filter(|r| self.swap_started.is_some()
+                && Some(r.image) == self.swap_image && Some(&r.png) == self.swap_png.as_ref()
+                && r.mask == self.swap_mask) else {
                 ui.label(RichText::new("Pick a PNG to see what it would change.").color(theme::WEAK));
                 return;
             };
             let o = &r.outcome;
+            if !show_swap_mask_report(ui, r.mask_report.as_ref()) {
+                ui.add_enabled(false, egui::Button::new("Save new file..."));
+                return;
+            }
+            if r.mask_report.is_some() {
+                ui.separator();
+            }
             pill(ui, "Checked: only this texture changed", theme::GREEN).on_hover_text("Every other block of bytes, the file's description (JSON) and every mesh match the original.");
             ui.add_space(4.0);
             let mb = |n: usize| format!("{:.1} MB", n as f64 / 1_048_576.0);
@@ -2359,6 +2448,43 @@ impl App {
                         }
                     }
                 }
+            }
+        });
+    }
+
+    fn swap_mask_panel(&mut self, ui: &mut egui::Ui) {
+        card(ui, "4 · Paint mask (optional)", |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Choose mask...").clicked() {
+                    let mut dialog = rfd::FileDialog::new().add_filter("PNG mask", &["png"])
+                        .set_title("Choose the full-sheet Mark & Fix mask");
+                    if let Some(dir) = self.swap_mask.as_ref().map(|mask| &mask.path)
+                        .or(self.swap_png.as_ref()).and_then(|path| path.parent())
+                    {
+                        dialog = dialog.set_directory(dir);
+                    }
+                    if let Some(path) = dialog.pick_file() {
+                        self.swap_mask = Some(crate::texturecmd::mask::MaskCheck {
+                            path, allow_alpha: false, require_change: false,
+                        });
+                    }
+                }
+                if self.swap_mask.is_some() && ui.button("Clear mask").clicked() {
+                    self.swap_mask = None;
+                }
+            });
+            if let Some(mask) = self.swap_mask.as_mut() {
+                ui.label(mask.path.file_name().unwrap_or(mask.path.as_os_str()).to_string_lossy())
+                    .on_hover_text(mask.path.display().to_string());
+                ui.checkbox(&mut mask.allow_alpha, "Allow changes to transparency");
+                ui.checkbox(&mut mask.require_change, "Require a changed pixel");
+                if ui.add_enabled(!self.swap_running && self.swap_started.is_some(), egui::Button::new("Recheck"))
+                    .on_hover_text("Read the painted PNG and mask again.").clicked()
+                {
+                    self.swap_started = None;
+                }
+            } else {
+                ui.label("Choose the mask PNG exported by Mark & Fix to protect pixels outside the marked area.");
             }
         });
     }

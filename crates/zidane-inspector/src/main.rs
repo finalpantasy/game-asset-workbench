@@ -57,7 +57,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       Window options: --page inspect|compare|swap|mark, --a FILE, --b FILE, --clip NAME, --time SEC,
       Inspect and Compare can play and scrub rigid, skinned, and morph position animation.
       --size field|battle|close, --advanced, --changes, --dead, --tol N.
-      Safe swap page: --page swap [--image NAME | --image-index INDEX] [--png painted.png].
+      Safe swap page: --page swap [--image NAME | --image-index INDEX] [--png painted.png]
+      [--mask MASK.png [--allow-alpha] [--require-change]].
       Checks: --click-model X,Y clicks the model view once (fractions of the view);
       --screenshot saves the window when loading is done and closes it. A load or capture failure exits with an error.
       --review-export DIR runs FBX readback on the Compare candidate (B) and shows its result in Review candidate.
@@ -81,6 +82,9 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       buffer view to a new file. URI-backed images appear in the list and stay in their source.
       --usage traces images through textures and material slots to mesh primitives, with UV sets
       and material variants. JSON links images, textures and materials by their glTF indices.
+  gaw textures check BEFORE.png AFTER.png --mask MASK.png [--allow-alpha] [--require-change] [--json]
+      Checks decoded pixels against an 8-bit grayscale Mark & Fix mask. Nonzero pixels may change.
+      Alpha is protected by default. Exits 2 on a policy violation and 1 on an input error.
   gaw swap [file.glb] (--image NAME | --image-index INDEX) --png painted.png --out new.glb [--json]
       Safe swap: writes a new file where only that texture changed, checks that every other
       byte block is identical, and says which parts the new paint shows on. Never overwrites.
@@ -172,7 +176,7 @@ file.glb defaults to the stock export; --parts defaults to the UV kit's parts fo
 
 const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export",
-    "--texture", "--image", "--image-index", "--clip-index", "--png", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
+    "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
     "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];
@@ -281,7 +285,10 @@ fn main() -> std::process::ExitCode {
     }
     let result = match cmd.as_str() {
         "contact-sheet" => contactsheetcmd::run(&args),
-        "textures" => texturecmd::run(&args),
+        "textures" => match texturecmd::run(&args) {
+            Ok(code) => return std::process::ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         "clips" => clipcmd::run(&args),
         "sprite-sheet" => spritesheetcmd::run(&args),
         "sprite-frames" => spriteframescmd::run(&args),
