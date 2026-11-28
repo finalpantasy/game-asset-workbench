@@ -32,3 +32,21 @@ The UI exports editable landmarks. Points are `[x, y]` in source pixels, from th
 - `reference-sheet.png` draws the center and height guides and labels the marked sections. Orange section guides indicate a disagreement.
 - `reference-report.json` records each section's width, depth, X and Y bounds, and Z in each image. The height difference and edge offsets use model units. `aligned` is true when all measured offsets fit the tolerance.
 - `landmarks.json` stores the editable points. Reload it with the original PNGs.
+
+
+## Assemble a Blender scene
+
+![GAW build dialog with four layers in the generated fixture](../../../docs/screenshots/character-scene.png)
+
+In **References → Build Blender scene**, choose the exported references folder and a rigged body GLB. Optional face, hair, and armor GLBs need to be positioned in the body's rest coordinates.
+
+- **Skinned part** with the same rest rig and an empty bone field
+- **Unskinned part** with the name of the body bone that carries it
+
+The scene opens in front orthographic view with the reference planes packed and each supplied layer in its own collection. A shared parent scales the rest body uniformly to the marked height and centers its bounds on the ground. Use the report to find width and depth differences at the marked heights.
+
+```powershell
+gaw character-scene --references refs --body body.glb --hair hair.glb --hair-bone Head --out-dir scene
+```
+
+For MCP, call `gaw_character_scene` with `references`, `body`, and `output`, plus paths for any parts and `*_bone` fields for rigid bindings. Point GAW to your local Blender executable in the dialog or with `--blender` at launch.

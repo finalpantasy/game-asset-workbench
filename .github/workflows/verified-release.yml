@@ -50,7 +50,7 @@ jobs:
           import sys, zipfile
           from pathlib import Path
           helpers = (
-              "uv_relayout.py", "face_fit.py", "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
+              "uv_relayout.py", "face_fit.py", "character_scene.py", "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
           )
           docs = (Path("docs/audio-review.md"), Path("docs/mcp.md"), *Path("docs/screenshots").glob("*.png"))
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:

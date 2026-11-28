@@ -171,6 +171,13 @@ TOOLS = {
         Field("front", "file"), Field("side", "file"), Field("landmarks", "file", "--landmarks"),
         Field("output", "new_dir", "--out-dir"),
     ), report_file="reference-report.json"),
+    "gaw_character_scene": Tool("Assemble a rigged body, calibrated references, and compatible character layers in Blender.", "gaw",
+                               ("character-scene",), (
+        Field("references", "dir", "--references"), Field("body", "file", "--body"),
+        Field("output", "new_dir", "--out-dir"),
+        *(Field(role, "file", "--" + role, True) for role in ("face", "hair", "armor")),
+        *options("text", "face-bone", "hair-bone", "armor-bone"),
+    ), report_file="character-scene.json"),
     "gaw_weights": Tool("Transfer skin weights or adopt the reference rig. Writes weighted.glb and weights.json.", "gaw",
                         ("weights",), (
         Field("model", "file"), Field("reference", "file", "--from"), Field("output", "new_dir", "--out"),
@@ -491,6 +498,12 @@ def call(name, arguments, config):
             argv.extend(["--library", str(config.ffix_library)])
         if tool.command[0] == "bake":
             bake_inputs(tool, arguments, argv, backend, config.root)
+        if name == "gaw_character_scene":
+            folder = Path(arguments["references"])
+            for filename in ("reference-report.json", "aligned-front.png", "aligned-side.png"):
+                relative_path((folder / filename).as_posix(), "file", config.root)
+            if config.blender != "blender" or shutil.which(config.blender):
+                argv.extend(["--blender", executable(config.blender)])
     elif tool.backend == "blender":
         backend = [executable(config.blender), "-b", "--disable-autoexec", "--python-exit-code", "1",
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]

@@ -1,3 +1,6 @@
+#[path = "characterscenepage.rs"]
+mod characterscenepage;
+
 use crate::charrefs::{self, Anchors, Point, Report, Section, Spec};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Stroke, Vec2};
@@ -27,6 +30,7 @@ pub(super) struct ReferencePage {
     error: Option<String>,
     saved: Option<PathBuf>,
     preview: Option<egui::TextureHandle>,
+    pub(super) scene: characterscenepage::SceneDialog,
 }
 
 impl Default for ReferencePage {
@@ -47,6 +51,7 @@ impl Default for ReferencePage {
             error: None,
             saved: None,
             preview: None,
+            scene: Default::default(),
         }
     }
 }
@@ -281,10 +286,13 @@ impl ReferencePage {
     }
 
     pub(super) fn screenshot_error(&self) -> Option<&str> {
-        self.error.as_deref()
+        self.error.as_deref().or_else(|| self.scene.error())
     }
 
     pub(super) fn screenshot_summary(&self) -> Option<String> {
+        if let Some(summary) = self.scene.summary() {
+            return Some(summary);
+        }
         let (_, report) = self.calculate().ok()?;
         let matches = report
             .sections
@@ -306,6 +314,9 @@ impl ReferencePage {
                         self.preview = None;
                     }
                     return;
+                }
+                if ui.button("Build Blender scene…").clicked() {
+                    self.scene.open(self.saved.as_deref());
                 }
                 let ready = self.images.iter().all(Option::is_some);
                 if ui
@@ -347,6 +358,7 @@ impl ReferencePage {
                 }
             });
         });
+        self.scene.show(ctx);
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {

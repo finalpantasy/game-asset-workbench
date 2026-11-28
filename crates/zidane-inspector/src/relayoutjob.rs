@@ -11,14 +11,18 @@ use wb_core::Model;
 const LIMIT: Duration = Duration::from_secs(600);
 
 pub fn script() -> PathBuf {
-    if let Some(path) = std::env::current_exe().ok().and_then(|exe| bundled_script(&exe)) {
-        return path;
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("tools").join("uv_relayout.py")
+    tool_script("uv_relayout.py")
 }
 
-fn bundled_script(exe: &Path) -> Option<PathBuf> {
-    let path = exe.parent()?.join("tools/uv_relayout.py");
+pub(crate) fn tool_script(name: &str) -> PathBuf {
+    if let Some(path) = std::env::current_exe().ok().and_then(|exe| bundled_script(&exe, name)) {
+        return path;
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("tools").join(name)
+}
+
+fn bundled_script(exe: &Path, name: &str) -> Option<PathBuf> {
+    let path = exe.parent()?.join("tools").join(name);
     path.is_file().then_some(path)
 }
 
@@ -30,7 +34,7 @@ mod bundle_tests {
         let root = std::env::temp_dir().join(format!("gaw-script-{}", std::process::id()));
         std::fs::create_dir_all(root.join("tools")).unwrap();
         let exe = root.join("gaw.exe");
-        assert!(bundled_script(&exe).is_none());
+        assert!(bundled_script(&exe, "uv_relayout.py").is_none());
         std::fs::write(root.join("tools/uv_relayout.py"), b"# fixture").unwrap();
         assert_eq!(bundled_script(&exe), Some(root.join("tools/uv_relayout.py")));
         std::fs::remove_dir_all(root).unwrap();
