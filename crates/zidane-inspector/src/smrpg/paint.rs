@@ -70,11 +70,11 @@ impl Catalog {
                 }
             }
         }
-        let folder = self.paint_kit(asset, kit, true)?;
-        let (reference, variant, image) = if fresh_uv {
+        let (folder, reference, variant, image) = if fresh_uv {
             let model = model.as_ref().unwrap();
             let image_name = &model.images[image].name;
             let input = self.variant_path(asset, from)?;
+            let folder = self.paint_kit(asset, kit, true)?;
             let extra = patternjob::Extra {
                 guide_size: Some(size as usize),
                 ..Default::default()
@@ -101,13 +101,15 @@ impl Catalog {
                 .ok_or("The selected image is missing from the new layout")?;
             let variant_path = self.edit_dir(asset)?.join(format!("{kit}.glb"));
             write_new(&variant_path, &fs::read(file).map_err(|e| e.to_string())?)?;
-            (rebuilt.images[index].bytes.clone(), kit, index)
+            (folder, rebuilt.images[index].bytes.clone(), kit, index)
         } else {
             let png = decode_png(&source)?;
             let (w, h) = png.dimensions();
             let (w, h) = guide_size(w, h, size)?;
             let resized = image::imageops::resize(&png, w, h, FilterType::Lanczos3);
-            (encode_png(resized)?, from, image)
+            let reference = encode_png(resized)?;
+            let folder = self.paint_kit(asset, kit, true)?;
+            (folder, reference, from, image)
         };
         let (width, height) = decode_png(&reference)?.dimensions();
         let guide = folder.join("reference.png");

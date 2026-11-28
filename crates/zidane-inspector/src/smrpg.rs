@@ -194,8 +194,7 @@ impl Catalog {
         let path = self.edit_dir(asset)?.join(format!("{variant}.{extension}"));
         let size = decode_png(&png)?.dimensions();
         if let Some(model) = model {
-            let image = model.images.get(index).ok_or("Model image index does not exist")?;
-            let changed = swap::swap(&model, &image.name, &png)?;
+            let changed = swap::swap_index(&model, index, &png)?;
             swap::verify(&model, &changed.bytes, index, &png)?;
             write_new(&path, &changed.bytes)?;
         } else {

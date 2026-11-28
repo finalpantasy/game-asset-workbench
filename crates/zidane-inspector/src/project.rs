@@ -111,7 +111,7 @@ pub fn resolved(path: &Path) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-fn within(path: &Path, root: &Path) -> bool {
+pub(crate) fn within(path: &Path, root: &Path) -> bool {
     #[cfg(windows)]
     {
         let lower = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
