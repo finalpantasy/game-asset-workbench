@@ -24,3 +24,15 @@ Use project-relative paths. After painting a copy of a Mark & Fix sheet, call `g
 Set `--blender`, `--pymusiclooper`, or `--fadtk` at launch to use a separate installation. Audio helpers use FFmpeg from PATH. Bandwidth profiling and restoration comparison need NumPy in the server's Python environment. The server returns JSON reports and paths for new outputs, including exit code 2 and the measured finding when a valid check detects a violation. Missing files return a tool error.
 
 To use FFIX lookup, set `--ffix-library` when you start the server. Choose a trusted reference library because GAW runs its Python query helper.
+
+## Terrain
+
+Start with `gaw_terrain_shade`. The terrain audit, `gaw_terrain_artifacts`, checks periodic patterns, straight runs, and overly even coastlines, then draws an overlay to show where it found them. A completed audit can return exit code 1 with `report.pass: false`. Invalid inputs return a tool error.
+
+Erosion returns new height and drainage fields. Pass a mask to `gaw_terrain_erode` to hold selected cells in place, then measure slope along the features that matter with `gaw_terrain_section`. For format conversion, `gaw_terrain_convert` reads and writes 16-bit height PNGs and heightfield pairs. Keep each `.hf.json` next to its `.f32` file. Synthetic fields come from `gaw_terrain_synth`.
+
+## Texture baking
+
+Start with `gaw_bake_guide` and choose the views you plan to paint. When a brush export shifts the image, call `gaw_bake_register` to check the alignment. Supply the saved guide directory and a `paints` object that maps view names to painted PNG paths, such as `{"front": "paint/front.png"}`. Use the same view mapping in `gaw_bake_paint` when you project the paint back onto a GLB. An optional `masks` object maps atlas names to mask PNGs.
+
+Read `verification.passed` before promoting a baked model, since GAW can finish writing a GLB even when its final check finds a texture or seam problem. Folder-based tools list generated files as project-relative paths in `artifacts`. Use `gaw_bake_demo` to test paint projection and `gaw_bake_roundtrip` to measure reconstruction on a pattern layout.
