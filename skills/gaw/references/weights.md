@@ -129,7 +129,7 @@ Refusals worth knowing (bare copies of stock, `--adopt-skeleton`): scaled by 100
 
 ## deform (rigkit): pinch and fold count, stock beside candidate
 
-`gaw deform STOCK.glb CAND.glb` plays both models through every clip with rigkit's `check::stretch` and prints one row per clip, stock beside candidate. Use it after `weights` or a rebuild when you want the plain counts (how bad is the worst pinch, how many triangles turn inside out, where) rather than `deform-check`'s pass or fail. It writes nothing unless `--render-dir NEW` is given. The command is built on rigkit (`crates/rigkit` in this repo); gaw only reads GLBs with wb-core and hands rigkit plain arrays.
+`gaw deform STOCK.glb CAND.glb` plays both models through every clip and prints one row per clip, stock beside candidate. Use it after `weights` or a rebuild to see the worst pinch and the count and location of triangles that turn inside out. It writes images only if you pass `--render-dir NEW`. GAW reads the GLBs and hands skinning arrays to the bundled rigkit crate.
 
 Each model is measured against its own rest pose. Columns: worst edge ratio (always at least 1; `pinch` means the worst edge got shorter, `pull` longer), worst area ratio, flipped triangles as `all/hard`, and a verdict. A hard flip also changed its worst edge by 1.5x or more; a flip with edges nearly unchanged is a near-degenerate sliver and does not count toward the verdict. WORSE means more hard flips than stock or a worst edge over 1.25x stock's; better means under 0.8x with no more hard flips. Under the table, each clip lists the worst triangles of each side by mesh, triangle number, dominant joint, pose time and ratios, then a per-mesh line so hair cards are judged apart from the body.
 

@@ -94,11 +94,24 @@ fn set_u64(v: &mut Value, k: &str, x: u64) {
 
 /// Replaces image `image` (by name, `.png` optional) of `model` with `png` and returns the new file.
 pub fn swap(model: &Model, image: &str, png: &[u8]) -> Result<Swapped, String> {
+    swap_index(model, image_index(model, image)?, png)
+}
+
+pub fn image_index(model: &Model, image: &str) -> Result<usize, String> {
     let want = image.trim_end_matches(".png");
-    let ii = model.images.iter().position(|i| i.name.trim_end_matches(".png") == want).ok_or_else(|| {
+    let mut matches = model.images.iter().enumerate().filter(|(_, i)| i.name.trim_end_matches(".png") == want);
+    let (ii, _) = matches.next().ok_or_else(|| {
         format!("no image named {image}; images: {}", model.images.iter().map(|i| i.name.as_str()).collect::<Vec<_>>().join(", "))
     })?;
-    let im = &model.images[ii];
+    if matches.next().is_some() {
+        return Err(format!("multiple images match {image}; select one with --image-index from gaw textures"));
+    }
+    Ok(ii)
+}
+
+/// Replaces exactly one embedded PNG by its glTF image index.
+pub fn swap_index(model: &Model, ii: usize, png: &[u8]) -> Result<Swapped, String> {
+    let im = model.images.get(ii).ok_or_else(|| format!("no image {ii} in model ({} images)", model.images.len()))?;
     if !im.mime.is_empty() && im.mime != "image/png" {
         return Err(format!("image {} is {}, only PNG images can be swapped", im.name, im.mime));
     }

@@ -2,6 +2,18 @@
 
 Everything here is specific to FF9 character exports. The rest of the skill is game-agnostic.
 
+## Find a field and its models
+
+Run `gaw ffix search windmill` for matching library entries. Each row gives the record kind, key and provenance. To find a room by its cast and backdrop, use `gaw ffix search --actor zidane --backdrop FBG_N00_TSHP_MAP002`. Follow the field key with `gaw ffix field 50` for the cargo room's camera previews, walkmeshes, model IDs and battle stages. Open a listed model with `gaw ffix model 98 --open`. Both search and field lookup accept `--json`.
+
+## Look up a stock model
+
+Use `gaw ffix model 98` for Zidane's field model, or `gaw ffix model GEO_WEP_B1_012` for the Dagger (model `476`). Use the ID or GEO key to select a specific form. Weapon key 37 selects Obelisk with `--kind weapon`. Model key 37 selects Hammer. The lookup lists the stock GLB, reference sheet and metadata when available. Add `--open` to load the GLB in Inspect or `--json` for the full record.
+
+`gaw ffix model BBG_B001 --kind battle` lists the Masked Man tutorial arena's references. Some records have no GLB export.
+
+The lookup runs `index/query.py` from the local reference library with Python 3. GAW refreshes remaster status in memory when the library supplies it. By default it looks in the project's `reference-library/` folder. Set `GAW_FFIX_LIBRARY` to use a different folder, or pass `--library` for one lookup.
+
 ## Files and names
 
 - Stock Zidane export: `Zidane-idle.glb`. Overlay export (battle daggers as `battle_model0` and `battle_model1`): `Zidane-idle-overlays.glb`. Vivi: `Vivi-idle.glb`. Textures are named by model id: Zidane `98_0` (head and hair) and `98_1` (body), Vivi `8_0` and `8_1`.

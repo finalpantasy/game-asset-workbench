@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use wb_core::analysis::Parts;
-use wb_core::render::{Camera, Filter};
+use wb_core::{preview::PosedPrimitive, render::{Camera, Filter}};
 use wb_core::uv;
 
 #[path = "markpage.rs"]
@@ -58,16 +58,30 @@ enum Overlay {
 #[derive(Default)]
 struct PoseCache {
     key: Option<(usize, Option<usize>, u32)>,
-    pose: Vec<Vec<[f32; 3]>>,
+    pose: Vec<PosedPrimitive>,
+    error: Option<String>,
 }
 
 impl PoseCache {
-    fn get(&mut self, d: &Doc, clip: Option<usize>, t: f32) -> (&[Vec<[f32; 3]>], (Option<usize>, u32)) {
-        let tk = (t * 1000.0).round() as u32;
+    fn get(&mut self, d: &Doc, clip: Option<usize>, t: f32, caption: &mut String) -> (&[PosedPrimitive], (Option<usize>, u32)) {
+        let tk = t.to_bits();
         let key = (d as *const Doc as usize, clip, tk);
         if self.key != Some(key) {
-            self.pose = d.model.posed(clip, t);
+            match d.pose(clip, t) {
+                Ok(pose) => {
+                    self.pose = pose;
+                    self.error = None;
+                }
+                Err(error) => {
+                    self.pose.clear();
+                    self.error = Some(error);
+                }
+            }
             self.key = Some(key);
+        }
+        if let Some(error) = &self.error {
+            caption.push_str(" · ");
+            caption.push_str(error);
         }
         (&self.pose, (clip, tk))
     }
@@ -115,12 +129,13 @@ struct App {
     want_texture: Option<String>,
 
     swap_png: Option<PathBuf>,
-    swap_image: Option<String>,
+    swap_image: Option<usize>,
+    want_swap_name: Option<String>,
     swap: Option<Arc<doc::SwapResult>>,
     swap_running: bool,
     swap_error: Option<String>,
     /// Base file, image and PNG of the last swap started, so each is run once.
-    swap_started: Option<(usize, String, PathBuf)>,
+    swap_started: Option<(usize, usize, PathBuf)>,
     swap_saved: Option<PathBuf>,
     swap_view: SwapView,
     vp_swap: Viewport,
@@ -149,6 +164,7 @@ struct App {
     hint: String,
 
     screenshot: Option<PathBuf>,
+    screenshot_result: Option<Sender<Result<(), String>>>,
     settled: u32,
     frames: u32,
     sim_click: Option<(f32, f32)>,
@@ -158,6 +174,12 @@ struct App {
 }
 
 pub fn run(args: &Args) -> Result<(), String> {
+    if args.flag("--image-index") && args.flag("--image") {
+        return Err("select one image by name or index".into());
+    }
+    let swap_index = if args.flag("--image-index") {
+        Some(args.opt("--image-index").and_then(|s| s.parse().ok()).ok_or("--image-index requires a nonnegative integer")?)
+    } else { None };
     let known = doc::known_files();
     let (parts, parts_error) = match Parts::load(&args.parts_dir()) {
         Ok(p) => (Some(Arc::new(p)), None),
@@ -198,6 +220,12 @@ pub fn run(args: &Args) -> Result<(), String> {
     }
     let inspect_path = positional.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
+    let (screenshot_tx, screenshot_rx) = channel();
+    let capture = args.opt("--screenshot").map(PathBuf::from);
+    let expect_capture = capture.is_some();
+    let time = args.opt("--time").map_or(Ok(0.0), |value| {
+        value.parse::<f32>().ok().filter(|t| t.is_finite()).ok_or("--time must be finite")
+    })?;
     let app = App {
         page,
         known,
@@ -222,7 +250,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         view: ViewOpts { size, field_px: FIELD_PX, battle_px: BATTLE_PX, filter: Filter::Smooth, actual: false },
         clip: args.opt("--clip").map(str::to_owned),
         playing: false,
-        time: args.opt("--time").and_then(|t| t.parse().ok()).unwrap_or(0.0),
+        time,
         speed: 1.0,
         show_changes: args.flag("--changes") || page == Page::Compare,
         show_dead: args.flag("--dead"),
@@ -244,7 +272,8 @@ pub fn run(args: &Args) -> Result<(), String> {
         drag_from: None,
         want_texture: args.opt("--texture").map(str::to_owned),
         swap_png: args.opt("--png").map(PathBuf::from),
-        swap_image: args.opt("--image").map(|s| s.trim_end_matches(".png").to_owned()),
+        swap_image: swap_index,
+        want_swap_name: args.opt("--image").map(str::to_owned),
         swap: None,
         swap_running: false,
         swap_error: None,
@@ -270,7 +299,8 @@ pub fn run(args: &Args) -> Result<(), String> {
         advanced: args.flag("--advanced"),
         help: false,
         hint: String::new(),
-        screenshot: args.opt("--screenshot").map(PathBuf::from),
+        screenshot: capture,
+        screenshot_result: expect_capture.then_some(screenshot_tx),
         settled: 0,
         frames: 0,
         sim_click,
@@ -292,7 +322,77 @@ pub fn run(args: &Args) -> Result<(), String> {
             Ok(Box::new(app))
         }),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    if expect_capture {
+        return screenshot_rx.try_recv().map_err(|_| "window closed before the screenshot was saved".to_owned())?;
+    }
+    Ok(())
+}
+
+fn playback_controls(
+    ui: &mut egui::Ui, duration: f32, playing: &mut bool, time: &mut f32, advanced: bool,
+) -> (egui::Response, egui::Response) {
+    let label = if *playing { "⏸ Pause" } else { "▶ Play" };
+    let button = ui.add(egui::Button::new(label).min_size(Vec2::new(78.0, 28.0))).on_hover_text("Space");
+    if button.clicked() { *playing = !*playing; }
+
+    ui.spacing_mut().slider_width = 150.0;
+    let slider = if duration > 0.0 {
+        let response = ui.add(egui::Slider::new(time, 0.0..=duration).show_value(advanced).suffix(" s").max_decimals(2));
+        if response.dragged() || response.clicked() { *playing = false; }
+        response
+    } else {
+        // Keep a requested timestamp while a document is still loading.
+        let mut zero = 0.0f32;
+        ui.add_enabled(false, egui::Slider::new(&mut zero, 0.0..=1.0).show_value(false))
+    };
+    (button, slider)
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context, events: Vec<egui::Event>, playing: &mut bool, time: &mut f32,
+    ) -> (Rect, Rect) {
+        let mut rects = None;
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 180.0))),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (button, slider) = playback_controls(ui, 1.0, playing, time, false);
+                    rects = Some((button.rect, slider.rect));
+                });
+            });
+        });
+        rects.unwrap()
+    }
+
+    fn click(pos: Pos2, pressed: bool) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+        ]
+    }
+
+    #[test]
+    fn playing_and_scrubbing_use_the_resolved_duration() {
+        let ctx = egui::Context::default();
+        let (mut playing, mut time) = (false, 0.0);
+        let (button, slider) = frame(&ctx, vec![], &mut playing, &mut time);
+        let _ = frame(&ctx, click(button.center(), true), &mut playing, &mut time);
+        let _ = frame(&ctx, click(button.center(), false), &mut playing, &mut time);
+        assert!(playing);
+        let _ = frame(&ctx, click(slider.center(), true), &mut playing, &mut time);
+        let _ = frame(&ctx, click(slider.center(), false), &mut playing, &mut time);
+        assert!(!playing);
+        assert!((time - 0.5).abs() < 0.05, "scrubbed to {time}");
+    }
 }
 
 impl App {
@@ -337,6 +437,24 @@ impl App {
                         Ok(d) => {
                             match slot {
                                 Slot::Inspect => {
+                                    let previous = self.inspect.as_ref().and_then(|old| self.swap_image.and_then(|i| old.model.images.get(i)));
+                                    let selected = if let Some(name) = self.want_swap_name.take() {
+                                        wb_core::swap::image_index(&d.model, &name).map(Some)
+                                    } else if self.inspect.is_none() && self.swap_image.is_some_and(|i| i >= d.model.images.len()) {
+                                        Err(format!("selected image index is outside the model's {} images", d.model.images.len()))
+                                    } else {
+                                        let images = &d.model.images;
+                                        Ok(self.swap_image.filter(|&i| images.get(i).is_some_and(|im| previous.is_none_or(|old| im.name == old.name)))
+                                            .or_else(|| previous.and_then(|old| images.iter().position(|im| im.name == old.name)))
+                                            .or_else(|| images.iter().position(|im| im.name.starts_with("98_1")))
+                                            .or_else(|| (!images.is_empty()).then_some(0)))
+                                    };
+                                    self.swap_image = selected.as_ref().ok().copied().flatten();
+                                    self.swap_error = selected.err();
+                                    self.swap_started = None;
+                                    self.swap_running = false;
+                                    self.swap = None;
+                                    self.swap_saved = None;
                                     let want = self.want_texture.take();
                                     self.inspect_image = want.and_then(|n| d.model.images.iter().position(|i| i.name.trim_end_matches(".png") == n)).unwrap_or(0);
                                     if let Selection::Region(_, r) = self.selection {
@@ -346,6 +464,7 @@ impl App {
                                         self.start_relayout(ctx, d.path.clone(), dir);
                                     }
                                     self.inspect = Some(d);
+                                    self.reframe.get_or_insert(self.cam.yaw);
                                 }
                                 Slot::A => {
                                     self.a = Some(d);
@@ -360,12 +479,18 @@ impl App {
                             }
                             self.error = None;
                         }
-                        Err(e) => self.error = Some(format!("Could not open {}: {e}", path.display())),
+                        Err(e) => {
+                            let message = format!("Could not open {}: {e}", path.display());
+                            if self.screenshot.is_some() {
+                                self.finish_screenshot(ctx, Err(message.clone()));
+                            }
+                            self.error = Some(message);
+                        }
                     }
                     self.tex_cache.clear();
                 }
-                Msg::Swapped(png, r) => {
-                    if self.swap_started.as_ref().is_some_and(|s| s.2 == png) {
+                Msg::Swapped(key, r) => {
+                    if self.swap_started.as_ref() == Some(&key) {
                         self.swap_running = false;
                         match r {
                             Ok(v) => {
@@ -422,20 +547,11 @@ impl App {
         Some(t)
     }
 
-    fn clip_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = Vec::new();
-        for d in [&self.a, &self.b, &self.inspect].into_iter().flatten() {
-            for c in &d.model.clips {
-                if !v.contains(c) {
-                    v.push(c.clone());
-                }
-            }
-        }
-        v
-    }
-
-    fn clip_duration(&self, d: &Doc) -> f32 {
-        self.clip.as_deref().and_then(|c| d.clip_index(c)).map(|i| d.model.clip_duration(i)).unwrap_or(0.0)
+    fn playback_duration(&self, docs: [Option<&Doc>; 2]) -> f32 {
+        let Some(clip) = self.clip.as_deref() else { return 0.0 };
+        docs.into_iter().flatten().filter_map(|doc| {
+            doc.clip_index(clip).map(|index| doc.clip_duration(index))
+        }).find(|&duration| duration > 0.0).unwrap_or(0.0)
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
@@ -683,12 +799,15 @@ impl App {
         }
     }
 
-    fn playback(&mut self, ui: &mut egui::Ui, dur_doc: Option<Arc<Doc>>) {
-        let clips = self.clip_names();
+    fn playback(&mut self, ui: &mut egui::Ui, docs: [Option<&Doc>; 2]) {
+        let mut clips = Vec::new();
+        for name in docs.into_iter().flatten().flat_map(Doc::playable_clips) {
+            if !clips.contains(&name) { clips.push(name); }
+        }
         let mut choice: Option<String> = self.clip.clone();
         let mut opts: Vec<(Option<String>, String, String)> = vec![(None, "Rest pose".into(), "The model as stored, no animation".into())];
-        for c in &clips {
-            opts.push((Some(c.clone()), title_case(c), format!("Play the {c} clip")));
+        for name in clips {
+            opts.push((Some(name.to_owned()), title_case(name), format!("Play the {name} clip")));
         }
         let opt_refs: Vec<(usize, &str, &str)> = opts.iter().enumerate().map(|(i, o)| (i, o.1.as_str(), o.2.as_str())).collect();
         let mut idx = opts.iter().position(|o| o.0 == choice).unwrap_or(0);
@@ -698,23 +817,9 @@ impl App {
             self.time = 0.0;
             self.playing = choice.is_some();
         }
-        let dur = dur_doc.as_deref().map(|d| self.clip_duration(d)).unwrap_or(0.0);
-        ui.add_enabled_ui(self.clip.is_some(), |ui| {
-            let label = if self.playing { "⏸ Pause" } else { "▶ Play" };
-            if ui.add(egui::Button::new(label).min_size(Vec2::new(78.0, 28.0))).on_hover_text("Space").clicked() {
-                self.playing = !self.playing;
-            }
-            ui.spacing_mut().slider_width = 150.0;
-            if dur > 0.0 {
-                let r = ui.add(egui::Slider::new(&mut self.time, 0.0..=dur).show_value(self.advanced).suffix(" s").max_decimals(2));
-                if r.dragged() {
-                    self.playing = false;
-                }
-            } else {
-                // Not loaded yet (or no clip): keep the requested time instead of clamping it.
-                let mut zero = 0.0f32;
-                ui.add_enabled(false, egui::Slider::new(&mut zero, 0.0..=1.0).show_value(false));
-            }
+        let dur = self.playback_duration(docs);
+        ui.add_enabled_ui(dur > 0.0, |ui| {
+            playback_controls(ui, dur, &mut self.playing, &mut self.time, self.advanced);
             if self.advanced {
                 ui.add(egui::Slider::new(&mut self.speed, 0.1..=2.0).text("speed").max_decimals(1));
             }
@@ -791,7 +896,10 @@ impl App {
         };
         let pose = match (&self.clip, clip_missing) {
             (Some(c), false) => format!("{} {:.2} s", title_case(c), self.time),
-            (Some(c), true) => format!("no {c} clip: rest pose"),
+            (Some(c), true) => match d.clip_issue(c) {
+                Some(issue) => format!("{c} unavailable · {issue}"),
+                None => format!("no {c} clip: rest pose"),
+            },
             (None, _) => "Rest pose".into(),
         };
         let tex = d.tex_size().map(|s| format!(" · {} textures", if s[0] >= 4096 { "4K".into() } else { format!("{}", s[0]) })).unwrap_or_default();
@@ -818,6 +926,7 @@ impl App {
                 if ui.add_enabled(self.a.is_some() && self.b.is_some(), egui::Button::new("Swap")).on_hover_text("Swap A and B").clicked() {
                     std::mem::swap(&mut self.a, &mut self.b);
                     self.diff = None;
+                    self.reframe.get_or_insert(self.cam.yaw);
                 }
                 badge(ui, "B", theme::B_COLOR);
                 let b = self.b.clone();
@@ -842,8 +951,8 @@ impl App {
             // Row 2: animation. Row 3: how the views draw.
             ui.horizontal(|ui| {
                 row_label(ui, "Animation");
-                let a = self.a.clone();
-                self.playback(ui, a);
+                let (a, b) = (self.a.clone(), self.b.clone());
+                self.playback(ui, [a.as_deref(), b.as_deref()]);
             });
             ui.horizontal(|ui| {
                 row_label(ui, "View");
@@ -936,11 +1045,11 @@ impl App {
             return;
         };
         if let Some(yaw) = self.reframe.take() {
-            let mut c = Camera::fit(&a.model, rect_a.width() / rect_a.height().max(1.0), 0.8, false);
+            let mut c = a.camera(rect_a.width() / rect_a.height().max(1.0), false);
             c.yaw = yaw;
             self.cam = c;
         }
-        let dur = self.clip_duration(&a);
+        let dur = self.playback_duration([Some(&a), b.as_deref()]);
         self.advance_time(ctx, dur);
 
         // Headers.
@@ -980,7 +1089,7 @@ impl App {
             };
             let ci = clip.as_deref().and_then(|c| d.clip_index(c));
             let missing = clip.is_some() && ci.is_none();
-            let caption = self.view_caption(&d, missing);
+            let mut caption = self.view_caption(&d, missing);
             let changed = diff.as_ref().map(|v| if side == 'A' { &v.changed_a } else { &v.changed_b });
             let tint = |mi: usize, ti: usize| -> Option<[u8; 3]> {
                 if show_dead && d.dead[mi][ti] {
@@ -997,14 +1106,14 @@ impl App {
                 None
             };
             let (pose_cache, vp, rect) = if side == 'A' { (&mut self.pose_a, &mut self.vp_a, rect_a) } else { (&mut self.pose_b, &mut self.vp_b, rect_b) };
-            let (pose, pose_key) = pose_cache.get(&d, ci, time);
+            let (pose, pose_key) = pose_cache.get(&d, ci, time, &mut caption);
             let shown = vp.show(
                 ui,
                 rect,
                 egui::Id::new(("view", side)),
                 &mut self.cam,
                 &self.view,
-                Draw { doc: &d, frame: &a.model, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: if side == 'A' { sim } else { None } },
+                Draw { doc: &d, frame: &a, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: if side == 'A' { sim } else { None } },
             );
             if let Some((mi, ti)) = shown.hovered {
                 hovered = Some((side, mi, ti));
@@ -1176,12 +1285,45 @@ impl App {
             }
             let changed_tex = d.textures.iter().filter(|t| t.status() != "same").count();
             let changed_mesh = d.meshes.iter().filter(|m| m.status() != "same").count();
-            let line = match (changed_tex, changed_mesh) {
-                (0, 0) => "Same textures and meshes; only file details differ.".to_owned(),
-                (t, 0) => format!("Paint only: {t} of {} textures changed, meshes untouched.", d.textures.len()),
-                (0, m) => format!("Shape only: {m} mesh{} changed, textures untouched.", if m == 1 { "" } else { "es" }),
-                (t, m) => format!("{t} texture{} and {m} mesh{} changed.", if t == 1 { "" } else { "s" }, if m == 1 { "" } else { "es" }),
-            };
+            let mut findings = Vec::new();
+            if changed_tex > 0 { findings.push(format!("Changed textures: {changed_tex}")); }
+            if changed_mesh > 0 { findings.push(format!("Changed meshes: {changed_mesh}")); }
+            let changed_weights = d.meshes.iter().filter(|m| m.weights.changed()).count();
+            let unverified_weights = d.meshes.iter().filter(|m| !m.weights.issues.is_empty()).count();
+            for (count, status) in [(changed_weights, "changed"), (unverified_weights, "unverified")] {
+                if count > 0 {
+                    let shape = if count == 1 { "primitive" } else { "primitives" };
+                    findings.push(format!("Skin weights {status} on {count} {shape}"));
+                }
+            }
+            let changed_materials = d.meshes.iter().filter(|m| m.material.status == "changed").count();
+            let unverified_materials = d.meshes.iter().filter(|m| !m.material.issues.is_empty()).count();
+            if changed_materials > 0 { findings.push(format!("Material edits on {changed_materials} {}", if changed_materials == 1 { "primitive" } else { "primitives" })); }
+            if unverified_materials > 0 { findings.push("Some material assignments could not be verified".to_owned()); }
+            if !d.joints_same { findings.push("Joint list changed".to_owned()); }
+            if let Some(first) = d.scene.instances.first() {
+                findings.push(format!("Scene · {} · {}", first.label(), first.description()));
+                let others = d.scene.instances.len() - 1;
+                if others > 0 { findings.push(format!("Other scene edits: {others}")); }
+            }
+            if !d.scene.issues.is_empty() { findings.push("Scene placement unverified".to_owned()); }
+            if d.rig.status() != "same" {
+                let affected_joint = d.rig.skins.iter().find_map(|skin| skin.joints.first());
+                let line = affected_joint.map_or_else(|| format!("Rig {}", d.rig.status()), |joint| {
+                    format!("Rig {}: {} ({})", d.rig.status(), joint.name, joint.changes.join(", ").replace('_', " "))
+                });
+                findings.push(line);
+            }
+            let mut clips = d.clip_diffs.iter().filter(|c| c.status != "same");
+            if let Some(clip) = clips.next() {
+                let detail = clip.channels.first().map(|ch| ch.description()).unwrap_or_else(|| clip.status.into());
+                findings.push(format!("{}: {detail}", clip.name));
+                let more = clips.count();
+                if more > 0 { findings.push(format!("Other clips to review: {more}")); }
+            }
+            let line = if findings.is_empty() {
+                "Textures, materials, meshes, scene placement, skin weights, rigs and animation keys match.".to_owned()
+            } else { findings.join("\n") };
             ui.label(RichText::new(line).strong().size(15.5));
             ui.label(RichText::new(format!("{} pixels changed in all.", num(d.changed_pixels()))).color(theme::WEAK));
         });
@@ -1217,8 +1359,8 @@ impl App {
             };
             let thumb = match self.overlay {
                 Overlay::Changes => self.texture(ctx, diff_id, ti, 1, v.overlays[ti].as_ref()),
-                Overlay::A => a.model.images.iter().position(|i| i.name.trim_end_matches(".png") == t.name).and_then(|ii| self.texture(ctx, Arc::as_ptr(&a) as usize, ii, 0, a.previews[ii].as_ref())),
-                Overlay::B => b.model.images.iter().position(|i| i.name.trim_end_matches(".png") == t.name).and_then(|ii| self.texture(ctx, Arc::as_ptr(&b) as usize, ii, 0, b.previews[ii].as_ref())),
+                Overlay::A => t.a_index.and_then(|ii| self.texture(ctx, Arc::as_ptr(&a) as usize, ii, 0, a.previews[ii].as_ref())),
+                Overlay::B => t.b_index.and_then(|ii| self.texture(ctx, Arc::as_ptr(&b) as usize, ii, 0, b.previews[ii].as_ref())),
             };
             let mut select: Option<u8> = None;
             card(ui, "", |ui| {
@@ -1228,7 +1370,7 @@ impl App {
                         pill(ui, status, color);
                     });
                 });
-                ui.label(RichText::new(&t.name).monospace().size(11.5).color(theme::FAINT));
+                ui.label(RichText::new(t.label()).monospace().size(11.5).color(theme::FAINT));
                 if let Some(h) = thumb {
                     let s = ui.available_width();
                     let r = ui.add(egui::Image::new((h.id(), Vec2::splat(s))).corner_radius(CornerRadius::same(6)).sense(Sense::hover()));
@@ -1304,7 +1446,8 @@ impl App {
             egui::Grid::new("meshes").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
                 for m in &d.meshes {
                     let st = m.status();
-                    ui.label(RichText::new(mesh_title(&m.name)).strong());
+                    ui.label(RichText::new(format!("{} [{}]", mesh_title(&m.name), m.location())).strong())
+                        .on_hover_text("Source mesh:primitive indices in each GLB");
                     ui.horizontal(|ui| {
                         pill(ui, st, if st == "same" { theme::GREEN } else { theme::GOLD });
                         let vt = |s: Option<(usize, usize)>| s.map(|s| format!("{} tris", num(s.1))).unwrap_or("-".into());
@@ -1318,16 +1461,84 @@ impl App {
                         ui.label(RichText::new(format!("{} moved vertices, {} new UVs, triangles {}", m.moved_vertices, m.uv_changed_vertices, if m.triangles_same { "same" } else { "differ" })).size(12.0).color(theme::FAINT));
                         ui.end_row();
                     }
+                    if m.weights.changed() || !m.weights.issues.is_empty() {
+                        ui.label("Skin weights");
+                        ui.label(m.weights.description());
+                        ui.end_row();
+                        for issue in &m.weights.issues {
+                            ui.label("");
+                            ui.label(issue);
+                            ui.end_row();
+                        }
+                    }
+                    if m.material.status != "same" {
+                        ui.label("Material");
+                        ui.label(if m.material.status == "changed" { m.material.description() } else { "unverified".to_owned() });
+                        ui.end_row();
+                        for issue in &m.material.issues {
+                            ui.label("");
+                            ui.label(issue);
+                            ui.end_row();
+                        }
+                    }
                 }
-                ui.label(RichText::new("Skeleton").strong());
+                ui.label(RichText::new("Joint list").strong());
                 pill(ui, if d.joints_same { "same" } else { "changed" }, if d.joints_same { theme::GREEN } else { theme::GOLD });
                 ui.end_row();
-                ui.label(RichText::new("Clips").strong());
-                let same = d.clips[0] == d.clips[1];
-                pill(ui, if same { "same" } else { "changed" }, if same { theme::GREEN } else { theme::GOLD }).on_hover_text(format!("A: {}\nB: {}", d.clips[0].join(", "), d.clips[1].join(", ")));
+                ui.label(RichText::new("Rig").strong());
+                let rig_status = d.rig.status();
+                pill(ui, rig_status, if rig_status == "same" { theme::GREEN } else { theme::GOLD });
                 ui.end_row();
+                for skin in d.rig.skins.iter().filter(|skin| skin.status != "same") {
+                    ui.label(&skin.name);
+                    ui.label(skin.status);
+                    ui.end_row();
+                    if skin.root_changed {
+                        ui.label("");
+                        ui.label("Skeleton root changed");
+                        ui.end_row();
+                    }
+                    for joint in &skin.joints {
+                        ui.label(&joint.name);
+                        ui.label(joint.changes.join(", ").replace('_', " "));
+                        ui.end_row();
+                    }
+                }
+                for detail in d.rig.bindings.iter().map(|binding| binding.description()).chain(d.rig.issues.iter().cloned()) {
+                    ui.label("");
+                    ui.label(detail);
+                    ui.end_row();
+                }
+                ui.label(RichText::new("Clips").strong());
+                let status = if d.clip_diffs.iter().any(|c| matches!(c.status, "changed" | "added" | "removed")) {
+                    "changed"
+                } else if d.clip_diffs.iter().any(|c| c.status == "unverified") { "unverified" } else { "same" };
+                pill(ui, status, if status == "same" { theme::GREEN } else { theme::GOLD })
+                    .on_hover_text(format!("A: {}\nB: {}", d.clips[0].join(", "), d.clips[1].join(", ")));
+                ui.end_row();
+                for clip in d.clip_diffs.iter().filter(|c| c.status != "same") {
+                    ui.label(&clip.name);
+                    ui.vertical(|ui| {
+                        ui.label(clip.status);
+                        for issue in &clip.issues { ui.label(issue); }
+                        for ch in &clip.channels { ui.label(ch.description()); }
+                    });
+                    ui.end_row();
+                }
             });
         });
+        if d.scene.status() != "same" {
+            card(ui, "Scene", |ui| {
+                egui::Grid::new("scene-edits").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+                    for instance in &d.scene.instances {
+                        ui.label(instance.label());
+                        ui.label(instance.description());
+                        ui.end_row();
+                    }
+                });
+                for issue in &d.scene.issues { ui.label(RichText::new(issue).color(theme::GOLD)); }
+            });
+        }
         card(ui, "Files", |ui| {
             egui::Grid::new("files").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
                 kv(ui, "A", format!("{} · {}", a.label, mb(d.bytes[0])));
@@ -1398,7 +1609,7 @@ impl App {
             };
             ui.horizontal(|ui| {
                 row_label(ui, "Animation");
-                self.playback(ui, Some(d.clone()));
+                self.playback(ui, [Some(&d), None]);
             });
             ui.horizontal(|ui| {
                 row_label(ui, "View");
@@ -1422,14 +1633,14 @@ impl App {
             let rect_v = Rect::from_min_size(area.min, Vec2::new(area.width() - tex_w - gap, area.height()));
             let rect_t = Rect::from_min_size(Pos2::new(rect_v.max.x + gap, area.min.y), Vec2::new(tex_w, area.height()));
             if let Some(yaw) = self.reframe.take() {
-                let mut c = Camera::fit(&d.model, rect_v.width() / rect_v.height().max(1.0), 0.8, false);
+                let mut c = d.camera(rect_v.width() / rect_v.height().max(1.0), false);
                 c.yaw = yaw;
                 self.cam = c;
             }
-            let dur = self.clip_duration(&d);
+            let dur = self.playback_duration([Some(&d), None]);
             self.advance_time(ctx, dur);
             let ci = self.clip.as_deref().and_then(|c| d.clip_index(c));
-            let caption = self.view_caption(&d, self.clip.is_some() && ci.is_none());
+            let mut caption = self.view_caption(&d, self.clip.is_some() && ci.is_none());
             let touched = self.touched(&d);
             let (sel, show_dead, show_touch) = (self.selection, self.show_dead, self.show_touch);
             let tint = |mi: usize, ti: usize| -> Option<[u8; 3]> {
@@ -1454,9 +1665,9 @@ impl App {
                 }
             };
             let tkey = self.tint_key(0);
-            let (pose, pose_key) = self.pose_i.get(&d, ci, self.time);
+            let (pose, pose_key) = self.pose_i.get(&d, ci, self.time, &mut caption);
             let sim = self.sim_click.take();
-            let shown = self.vp_inspect.show(ui, rect_v, egui::Id::new("inspect-view"), &mut self.cam, &self.view, Draw { doc: &d, frame: &d.model, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: sim });
+            let shown = self.vp_inspect.show(ui, rect_v, egui::Id::new("inspect-view"), &mut self.cam, &self.view, Draw { doc: &d, frame: &d, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: sim });
             self.hint = "Drag to turn · Click the model or the texture to pick a part · Drag a box on the texture to see where paint shows · F1 for help".into();
             if let Some((mi, ti)) = shown.hovered {
                 let p = d.tri_parts[mi][ti];
@@ -1916,20 +2127,16 @@ impl App {
             self.swap_png = Some(p);
         }
         if let Some(b) = &base {
-            if self.swap_image.as_ref().is_none_or(|n| !b.model.images.iter().any(|i| i.name.trim_end_matches(".png") == n)) {
-                let first = b.model.images.iter().find(|i| i.name.starts_with("98_1")).or(b.model.images.first());
-                self.swap_image = first.map(|i| i.name.trim_end_matches(".png").to_owned());
-            }
             // Start the swap once per base file, texture and PNG.
-            if let (Some(png), Some(img)) = (&self.swap_png, &self.swap_image) {
-                let key = (Arc::as_ptr(b) as usize, img.clone(), png.clone());
+            if let (Some(png), Some(img)) = (&self.swap_png, self.swap_image) {
+                let key = (Arc::as_ptr(b) as usize, img, png.clone());
                 if self.swap_started.as_ref() != Some(&key) {
                     self.swap_started = Some(key);
                     self.swap = None;
                     self.swap_error = None;
                     self.swap_saved = None;
                     self.swap_running = true;
-                    doc::spawn_swap(self.tx.clone(), ctx.clone(), b.clone(), img.clone(), png.clone(), self.parts.clone());
+                    doc::spawn_swap(self.tx.clone(), ctx.clone(), b.clone(), img, png.clone(), self.parts.clone());
                 }
             }
         }
@@ -1953,7 +2160,7 @@ impl App {
             };
             ui.horizontal(|ui| {
                 row_label(ui, "Animation");
-                self.playback(ui, Some(b.clone()));
+                self.playback(ui, [Some(&b), None]);
             });
             ui.horizontal(|ui| {
                 row_label(ui, "View");
@@ -1980,7 +2187,7 @@ impl App {
             let rect_v = Rect::from_min_size(area.min, Vec2::new(area.width() - tex_w - gap, area.height()));
             let rect_t = Rect::from_min_size(Pos2::new(rect_v.max.x + gap, area.min.y), Vec2::new(tex_w, area.height()));
             if let Some(yaw) = self.reframe.take() {
-                let mut c = Camera::fit(&b.model, rect_v.width() / rect_v.height().max(1.0), 0.8, false);
+                let mut c = b.camera(rect_v.width() / rect_v.height().max(1.0), false);
                 c.yaw = yaw;
                 self.cam = c;
             }
@@ -1989,10 +2196,10 @@ impl App {
                 (Some(r), SwapView::After | SwapView::Changes) => r.doc.clone(),
                 _ => b.clone(),
             };
-            let dur = self.clip_duration(&d);
+            let dur = self.playback_duration([Some(&d), None]);
             self.advance_time(ctx, dur);
             let ci = self.clip.as_deref().and_then(|c| d.clip_index(c));
-            let caption = self.view_caption(&d, self.clip.is_some() && ci.is_none());
+            let mut caption = self.view_caption(&d, self.clip.is_some() && ci.is_none());
             let changed = result.as_ref().filter(|_| view == SwapView::Changes).map(|r| &r.outcome.changed);
             let tint = |mi: usize, ti: usize| -> Option<[u8; 3]> {
                 let c = changed?;
@@ -2002,14 +2209,14 @@ impl App {
                     Some(theme::HL_DIM)
                 }
             };
-            let (pose, pose_key) = self.pose_s.get(&d, ci, self.time);
+            let (pose, pose_key) = self.pose_s.get(&d, ci, self.time, &mut caption);
             let tkey = 5000 + view as u64;
-            self.vp_swap.show(ui, rect_v, egui::Id::new("swap-view"), &mut self.cam, &self.view, Draw { doc: &d, frame: &d.model, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: None });
+            self.vp_swap.show(ui, rect_v, egui::Id::new("swap-view"), &mut self.cam, &self.view, Draw { doc: &d, frame: &d, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: None });
             self.hint = "Drop a painted PNG on the window or choose one on the right · Drag to turn · F1 for help".into();
 
             // Texture panel.
             let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(rect_t));
-            let ii = b.model.images.iter().position(|i| Some(i.name.trim_end_matches(".png")) == self.swap_image.as_deref()).unwrap_or(0);
+            let ii = self.swap_image.unwrap_or(usize::MAX);
             let title = b.model.images.get(ii).map(|i| texture_title(i.name.trim_end_matches(".png"))).unwrap_or_default();
             tui.label(RichText::new(format!("{title} · {}", match view { SwapView::After => "after", SwapView::Before => "before", SwapView::Changes => "changes" })).color(theme::WEAK));
             let handle = match (&result, view) {
@@ -2042,15 +2249,16 @@ impl App {
         card(ui, "2 · Texture to replace", |ui| {
             if let Some(b) = base {
                 ui.horizontal_wrapped(|ui| {
-                    for im in &b.model.images {
-                        let n = im.name.trim_end_matches(".png").to_owned();
-                        let sel = self.swap_image.as_deref() == Some(n.as_str());
-                        if ui.selectable_label(sel, texture_title(&n)).on_hover_text(&n).clicked() && !sel {
-                            self.swap_image = Some(n);
+                    for (i, im) in b.model.images.iter().enumerate() {
+                        let n = im.name.trim_end_matches(".png");
+                        let sel = self.swap_image == Some(i);
+                        if ui.selectable_label(sel, format!("[{i}] {}", texture_title(n))).on_hover_text(&im.name).clicked() && !sel {
+                            self.swap_image = Some(i);
+                            self.swap_error = None;
                         }
                     }
                 });
-                if let Some(t) = b.model.images.iter().position(|i| Some(i.name.trim_end_matches(".png")) == self.swap_image.as_deref()).and_then(|i| b.textures[i].as_ref()) {
+                if let Some(t) = self.swap_image.and_then(|i| b.textures[i].as_ref()) {
                     ui.label(RichText::new(format!("Now {} x {} px. The new PNG must be the same shape; any size works.", t.w, t.h)).size(12.0).color(theme::FAINT));
                 }
             }
@@ -2086,7 +2294,7 @@ impl App {
                 ui.label(RichText::new(e).color(theme::RED));
                 return;
             }
-            let Some(r) = result else {
+            let Some(r) = result.filter(|r| Some(r.image) == self.swap_image && Some(&r.png) == self.swap_png.as_ref()) else {
                 ui.label(RichText::new("Pick a PNG to see what it would change.").color(theme::WEAK));
                 return;
             };
@@ -2095,7 +2303,7 @@ impl App {
             ui.add_space(4.0);
             let mb = |n: usize| format!("{:.1} MB", n as f64 / 1_048_576.0);
             egui::Grid::new("swap-kv").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                kv(ui, "Texture", texture_title(o.image.trim_end_matches(".png")));
+                kv(ui, "Texture", format!("[{}] {}", r.image, texture_title(o.image.trim_end_matches(".png"))));
                 kv(ui, "Size", format!("{} x {}  →  {} x {}", o.old_size[0], o.old_size[1], o.new_size[0], o.new_size[1]));
                 kv(ui, "File", format!("{}  →  {}", mb(r.base.model.file_len), mb(o.bytes.len())));
                 kv(ui, "Changed", format!("{} px ({})", num(o.changed_pixels), pct(o.changed_pixels, o.total_pixels)));
@@ -2142,7 +2350,10 @@ impl App {
                         dlg = dlg.set_directory(d);
                     }
                     if let Some(p) = dlg.save_file() {
-                        match crate::swapjob::check_out(&r.base.path, &p).and_then(|full| crate::project::write_new(&full, &o.bytes).map(|_| full)) {
+                        match crate::swapjob::check_out(&r.base.path, &p).and_then(|full| {
+                            crate::output::write_new(&full, o.bytes.as_slice(), o.bytes.len() as u64)?;
+                            Ok(full)
+                        }) {
                             Ok(full) => self.swap_saved = Some(full),
                             Err(e) => self.error = Some(format!("Not saved: {e}")),
                         }
@@ -2152,8 +2363,22 @@ impl App {
         });
     }
 
+    fn finish_screenshot(&mut self, ctx: &egui::Context, result: Result<(), String>) {
+        self.screenshot = None;
+        if let Some(sender) = self.screenshot_result.take() {
+            let _ = sender.send(result);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn screenshot_step(&mut self, ctx: &egui::Context) {
         let Some(out) = self.screenshot.clone() else { return };
+        if self.page == Page::Swap {
+            if let Some(error) = self.swap_error.clone() {
+                self.finish_screenshot(ctx, Err(error));
+                return;
+            }
+        }
         self.frames += 1;
         ctx.request_repaint();
         let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_export.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none()));
@@ -2173,12 +2398,23 @@ impl App {
         });
         if let Some(img) = shot {
             let rgba: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            match image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, rgba).map(|i| i.save(&out)) {
-                Some(Ok(())) => println!("screenshot {} ({}x{})", out.display(), img.size[0], img.size[1]),
-                _ => eprintln!("screenshot failed"),
+            let saved = image::RgbaImage::from_raw(img.size[0] as u32, img.size[1] as u32, rgba)
+                .ok_or_else(|| "invalid screenshot dimensions".to_owned())
+                .and_then(|image| image.save(&out).map_err(|e| format!("could not save screenshot {}: {e}", out.display())));
+            if let Err(error) = saved {
+                self.finish_screenshot(ctx, Err(error));
+                return;
             }
-            if let Some(v) = &self.diff {
+            println!("screenshot {} ({}x{})", out.display(), img.size[0], img.size[1]);
+            if let Some(v) = self.swap.as_ref().filter(|_| self.page == Page::Swap) {
+                println!("swap: image {} ({}), {} changed pixels", v.image, v.outcome.image, v.outcome.changed_pixels);
+            } else if let Some(v) = &self.diff {
                 println!("diff: {} changed pixels; selection {:?}", v.diff.changed_pixels(), self.selection);
+                let count = |side: &[Vec<bool>]| side.iter().flatten().filter(|hit| **hit).count();
+                println!("highlighted triangles: A {}, B {}", count(&v.changed_a), count(&v.changed_b));
+                for clip in &v.diff.clip_diffs {
+                    for channel in &clip.channels { println!("{}: {}", clip.name, channel.description()); }
+                }
             } else {
                 println!("selection {:?}", self.selection);
             }
@@ -2190,14 +2426,13 @@ impl App {
                     println!("review: locks {locks}; saved close-ups {}; export {export}", views.join(", "));
                 }
             }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.finish_screenshot(ctx, Ok(()));
         } else if self.frames > 6000 && self.review_export.is_none()
             && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))
             && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
             // Mark & fix may be running the checks (judge takes minutes; they stop themselves), and
             // once they finish the screenshot needs a few frames to arrive.
-            eprintln!("no screenshot after {} frames", self.frames);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            self.finish_screenshot(ctx, Err(format!("no screenshot after {} frames", self.frames)));
         }
     }
 }

@@ -1,0 +1,227 @@
+use super::artifacts::{self, Opts as AOpts};
+use super::erode::{erode, flow_accumulation, Params};
+use super::field::Field;
+use super::section::{self, Opts as SOpts};
+use super::synth;
+
+fn bytes(f: &Field) -> Vec<u8> {
+    f.h.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn small_params(droplets: usize, seed: u64) -> Params {
+    Params { droplets, seed, ..Default::default() }
+}
+
+fn eroded_island(n: usize) -> Field {
+    let f = synth::make("island", n, n, 4.0, 7).unwrap();
+    erode(&f, None, &small_params(n * n, 3)).unwrap().field
+}
+
+#[test]
+fn erosion_is_deterministic_for_a_seed() {
+    let f = synth::make("island", 96, 96, 4.0, 11).unwrap();
+    let a = erode(&f, None, &small_params(8000, 5)).unwrap();
+    let b = erode(&f, None, &small_params(8000, 5)).unwrap();
+    let c = erode(&f, None, &small_params(8000, 6)).unwrap();
+    assert_eq!(bytes(&a.field), bytes(&b.field), "same seed must give the same bytes");
+    assert_ne!(bytes(&a.field), bytes(&f), "erosion changed nothing");
+    assert_ne!(bytes(&a.field), bytes(&c.field), "a different seed should differ");
+}
+
+#[test]
+fn mask_zero_cells_never_change() {
+    let f = synth::make("island", 96, 96, 4.0, 2).unwrap();
+    let mut mask = vec![1f32; 96 * 96];
+    for j in 0..96 {
+        for i in 0..96 {
+            if i < 48 || (40..50).contains(&j) {
+                mask[j * 96 + i] = 0.0;
+            } else if i < 60 {
+                mask[j * 96 + i] = 0.5;
+            }
+        }
+    }
+    let out = erode(&f, Some(&mask), &small_params(20000, 9)).unwrap().field;
+    let mut changed_open = 0;
+    for k in 0..96 * 96 {
+        if mask[k] == 0.0 {
+            assert_eq!(out.h[k].to_bits(), f.h[k].to_bits(), "masked cell {k} changed");
+        } else if out.h[k] != f.h[k] {
+            changed_open += 1;
+        }
+    }
+    assert!(changed_open > 500, "only {changed_open} open cells changed");
+}
+
+/// Standard deviation of height around a ring (angular roughness): channels make it grow.
+fn ring_sd(f: &Field, r: f64) -> f64 {
+    let (cx, cz) = ((f.nx - 1) as f64 / 2.0, (f.nz - 1) as f64 / 2.0);
+    let v: Vec<f64> = (0..720).map(|k| k as f64 / 720.0 * std::f64::consts::TAU).map(|a| f.sample_grid(cx + r * a.cos(), cz + r * a.sin())).collect();
+    let m = v.iter().sum::<f64>() / v.len() as f64;
+    (v.iter().map(|x| (x - m).powi(2)).sum::<f64>() / v.len() as f64).sqrt()
+}
+
+fn ring_mean(f: &Field, vals: &[f32], r0: f64, r1: f64) -> f64 {
+    let (cx, cz) = ((f.nx - 1) as f64 / 2.0, (f.nz - 1) as f64 / 2.0);
+    let (mut s, mut n) = (0.0, 0);
+    for j in 0..f.nz {
+        for i in 0..f.nx {
+            let r = (i as f64 - cx).hypot(j as f64 - cz);
+            if r >= r0 && r < r1 {
+                s += vals[j * f.nx + i] as f64;
+                n += 1;
+            }
+        }
+    }
+    s / n as f64
+}
+
+#[test]
+fn erosion_carves_drainage_on_a_cone() {
+    let f = synth::make("cone", 128, 128, 4.0, 4).unwrap();
+    let out = erode(&f, None, &small_params(40000, 1)).unwrap().field;
+    let (before, after) = (ring_sd(&f, 35.0), ring_sd(&out, 35.0));
+    assert!(after > 3.0 * before && after > 0.15, "no channels: ring roughness {before:.3} -> {after:.3}");
+    let acc = flow_accumulation(&out);
+    let inner = ring_mean(&out, &acc, 8.0, 14.0);
+    let outer = ring_mean(&out, &acc, 44.0, 50.0);
+    // Mean accumulation equals mean upslope area, which grows downhill.
+    assert!(outer > 2.0 * inner, "flow accumulation does not grow downhill: inner {inner:.1}, outer {outer:.1}");
+    // Drainage concentrates: the strongest channel on the outer ring carries far more than the mean.
+    let max_outer = (0..f.nx * f.nz)
+        .filter(|&k| {
+            let (i, j) = ((k % f.nx) as f64 - 63.5, (k / f.nx) as f64 - 63.5);
+            (44.0..50.0).contains(&i.hypot(j))
+        })
+        .map(|k| acc[k])
+        .fold(0.0f32, f32::max) as f64;
+    assert!(max_outer > 5.0 * outer, "no concentrated channel: max {max_outer:.1}, mean {outer:.1}");
+}
+
+#[test]
+fn artifacts_fail_a_sine_bump_grid() {
+    let f = synth::make("bumps", 160, 160, 4.0, 1).unwrap();
+    let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+    assert!(!r.periodic_pass, "periodic check missed the bump grid (max {:.2})", r.periodic_max);
+    let top = &r.periodic[0];
+    assert!((top.wavelength_m - 48.0).abs() < 8.0 || (top.wavelength_m - 48.0 * 0.7071).abs() < 8.0, "wavelength {:.1} m, the grid repeats every 48 m", top.wavelength_m);
+    assert!(!r.pass());
+}
+
+#[test]
+fn artifacts_fail_a_straight_trench() {
+    let plain = synth::make("noise", 192, 192, 4.0, 21).unwrap();
+    let rp = artifacts::analyze(&plain, &AOpts::default()).unwrap();
+    assert!(rp.lines_pass, "control noise field already has straight lines: {:?}", rp.lines.first());
+    let f = synth::make("trench", 192, 192, 4.0, 21).unwrap();
+    let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+    assert!(!r.lines_pass, "straight trench not found");
+    let l = r.lines.iter().find(|l| l.kind == "gully").expect("the trench floor is a gully");
+    // The trench runs 70% of the width across at atan(0.45 / 0.70) = 32.7 degrees.
+    assert!((l.angle_deg - 32.7).abs() < 4.0, "trench angle {:.1}", l.angle_deg);
+    assert!(l.length_m > 300.0, "trench run only {:.0} m", l.length_m);
+    assert!(!r.pass());
+}
+
+#[test]
+fn artifacts_fail_a_constant_width_beach_ring() {
+    let f = synth::make("ring", 192, 192, 4.0, 1).unwrap();
+    let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+    let c = r.coast.as_ref().expect("ring has a sea level");
+    assert!(!c.segments.is_empty());
+    assert!(!c.pass, "constant-width beach passed: median beach CV {:?}", c.median_beach_cv);
+    assert!(!r.pass());
+}
+
+#[test]
+fn artifacts_pass_an_eroded_multiscale_island() {
+    let f = eroded_island(192);
+    let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+    let c = r.coast.as_ref().unwrap();
+    assert!(r.periodic_pass, "periodic: max {:.2}, {:?}", r.periodic_max, r.periodic.first());
+    assert!(r.lines_pass, "lines: {:?}", r.lines.first());
+    assert!(c.pass, "coast: beach even share {:.2}, shallow even share {:.2}", c.share_even_beach, c.share_even_shallow);
+    assert!(c.segments.len() >= 4, "too few coast segments checked: {}", c.segments.len());
+}
+
+#[test]
+fn section_across_a_ridge_reports_its_crown() {
+    let mut f = Field::new(100, 80, 2.0);
+    f.origin_x = 1000.0;
+    f.origin_z = -50.0;
+    for j in 0..80 {
+        for i in 0..100 {
+            let x = 1000.0 + i as f64 * 2.0;
+            f.h[j * 100 + i] = (10.0 + 20.0 * (-((x - 1100.0) / 15.0).powi(2)).exp()) as f32;
+        }
+    }
+    let line = section::parse_line("1020,30;1180,30").unwrap();
+    let sec = section::section(&f, &line, &SOpts { cross_step_m: 40.0, half_width_m: 20.0, ..Default::default() }).unwrap();
+    let j = section::report_json(&f, &sec, &SOpts::default());
+    let crown = &j["profile_summary"]["crown"];
+    assert!((crown["h"].as_f64().unwrap() - 30.0).abs() < 0.05, "crown {crown}");
+    assert!((crown["x"].as_f64().unwrap() - 1100.0).abs() < 1.5, "crown at {crown}");
+    // A cross-section along the ridge line (perpendicular to the walk) at the crest is flat on top;
+    // the walk itself crosses the ridge, so a section line along the crest sees a crown across x.
+    let along = section::section(&f, &section::parse_line("1100,-40;1100,100").unwrap(), &SOpts { cross_step_m: 50.0, half_width_m: 30.0, ..Default::default() }).unwrap();
+    assert!(along.crosses.iter().all(|c| c.shape == "crown"), "{:?}", along.crosses.iter().map(|c| c.shape).collect::<Vec<_>>());
+    assert!(along.crosses.iter().all(|c| (c.max_h - 30.0).abs() < 0.05 && c.max_offset.abs() < 1.5));
+}
+
+#[test]
+fn files_round_trip() {
+    let mut f = synth::make("island", 40, 30, 3.0, 5).unwrap();
+    f.origin_x = -12.5;
+    let dir = std::env::temp_dir().join(format!("gaw-terrain-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    f.save(&dir.join("t")).unwrap();
+    let g = Field::load(&dir.join("t.hf.json")).unwrap();
+    assert_eq!(f, g);
+    let (lo, hi) = f.min_max();
+    f.save_png16(&dir.join("t.png"), lo as f64, hi as f64).unwrap();
+    let p = Field::load_png(&dir.join("t.png"), lo as f64, hi as f64, 3.0).unwrap();
+    let step = (hi - lo) as f64 / 65535.0;
+    assert!(f.h.iter().zip(&p.h).all(|(a, b)| ((a - b) as f64).abs() <= step), "png16 round trip off by more than one step");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+
+/// Land pixels (red over blue) in the top and bottom halves of a picture.
+fn land_halves(c: &super::draw::Canvas) -> (usize, usize) {
+    let (mut top, mut bottom) = (0, 0);
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let p = &c.rgba[(y * c.w + x) * 4..];
+            if p[0] as i32 > p[2] as i32 + 20 {
+                if y < c.h / 2 {
+                    top += 1;
+                } else {
+                    bottom += 1;
+                }
+            }
+        }
+    }
+    (top, bottom)
+}
+
+#[test]
+fn pictures_are_north_up() {
+    // Sea everywhere except a peak near the high-z (north) edge.
+    let mut f = Field::new(64, 80, 4.0);
+    f.sea_level = Some(0.0);
+    for j in 0..80 {
+        for i in 0..64 {
+            let d = (i as f64 - 32.0).hypot(j as f64 - 66.0);
+            f.h[j * 64 + i] = (30.0 - 2.0 * d) as f32;
+        }
+    }
+    let c = super::draw::shade(&f, &super::draw::ShadeOpts { scale: 2, contour: 0.0, ..Default::default() });
+    let (top, bottom) = land_halves(&c);
+    assert!(top > 100 && bottom == 0, "the peak at high z must draw in the upper half: top {top}, bottom {bottom}");
+    // Overlay markers use the same mapping: the high-z grid point lands near the top.
+    let (x, y) = super::draw::px(&f, 32.0, 66.0, 2.0);
+    assert!(y < c.h as f64 / 2.0 && (x - 65.0).abs() < 1.0, "px maps the peak to ({x}, {y})");
+    let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+    let (top, bottom) = land_halves(&artifacts::overlay(&f, &r, 2));
+    assert!(top > bottom, "artifacts overlay is not north-up: top {top}, bottom {bottom}");
+}

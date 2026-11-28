@@ -1,9 +1,13 @@
 //! What changed between two exports: texture pixels, meshes, skeleton, clips.
 use crate::analysis::Parts;
+use crate::model::Mesh;
 use crate::{Model, Texture};
+use std::collections::{HashMap, VecDeque};
 
 pub struct TexDiff {
     pub name: String,
+    pub a_index: Option<usize>,
+    pub b_index: Option<usize>,
     pub a_size: Option<[usize; 2]>,
     pub b_size: Option<[usize; 2]>,
     /// Size the comparison ran at (the larger of the two).
@@ -21,11 +25,16 @@ pub struct TexDiff {
 }
 
 impl TexDiff {
+    pub fn label(&self) -> String {
+        let index = |i: Option<usize>| i.map_or_else(|| "-".into(), |i| i.to_string());
+        format!("{} [A {} / B {}]", self.name, index(self.a_index), index(self.b_index))
+    }
+
     pub fn status(&self) -> &'static str {
         match (self.a_size, self.b_size) {
             (None, _) => "only in B",
             (_, None) => "only in A",
-            _ if self.changed == 0 => "same",
+            _ if !self.resized && self.changed == 0 => "same",
             _ => "changed",
         }
     }
@@ -40,16 +49,91 @@ impl TexDiff {
 
 pub struct MeshDiff {
     pub name: String,
+    pub a_source: Option<PrimitiveSource>,
+    pub b_source: Option<PrimitiveSource>,
+    pub geometry_triangles_a: usize,
+    pub geometry_triangles_b: usize,
     pub a: Option<(usize, usize)>, // (vertices, triangles)
     pub b: Option<(usize, usize)>,
     pub moved_vertices: usize,
     pub uv_changed_vertices: usize,
+    pub weights: crate::weight_diff::WeightDiff,
+    pub material: crate::material_diff::MaterialDiff,
     pub triangles_same: bool,
     /// Per vertex: moved or new UV (empty when the vertex counts differ).
     pub changed_verts: Vec<bool>,
+    // Filled only for a comparable mesh whose indexed triangle list changed.
+    shared_faces: HashMap<[u32; 3], usize>,
+}
+
+#[derive(Clone, Copy)]
+pub struct PrimitiveSource {
+    pub mesh: usize,
+    pub primitive: usize,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct PrimitiveKey {
+    name: Option<String>,
+    // Named meshes use occurrence order. Unnamed meshes use the source mesh index.
+    occurrence: usize,
+    primitive: usize,
+}
+
+fn primitive_sources(model: &Model) -> Vec<(PrimitiveKey, PrimitiveSource)> {
+    let mut result = Vec::with_capacity(model.meshes.len());
+    let mut occurrences = HashMap::new();
+    for (mesh, record) in model.glb.list("meshes").iter().enumerate() {
+        let name = record["name"].as_str();
+        let occurrence = match name {
+            Some(n) => {
+                let count = occurrences.entry(n).or_insert(0);
+                let current = *count;
+                *count += 1;
+                current
+            }
+            None => mesh,
+        };
+        let count = record["primitives"].as_array().map_or(0, Vec::len);
+        for primitive in 0..count {
+            let key = PrimitiveKey { name: name.map(str::to_owned), occurrence, primitive };
+            result.push((key, PrimitiveSource {mesh, primitive}));
+        }
+    }
+    result
+}
+
+fn face_key([a,b,c]: [u32;3]) -> [u32;3] {
+    [a,b,c].min([b,c,a]).min([c,a,b])
+}
+
+fn face_counts(mesh: &Mesh) -> HashMap<[u32;3],usize> {
+    let mut counts = HashMap::new();
+    for &tri in &mesh.tris { *counts.entry(face_key(tri)).or_default() += 1; }
+    counts
 }
 
 impl MeshDiff {
+    pub fn location(&self) -> String {
+        let format = |source: Option<PrimitiveSource>| source.map_or_else(|| "-".into(), |s| format!("{}:{}", s.mesh,s.primitive));
+        format!("A {} / B {}",format(self.a_source),format(self.b_source))
+    }
+
+    fn geometry_flags<'a>(&'a self, mesh: &'a Mesh) -> impl Iterator<Item=bool> + 'a {
+        let comparable = matches!((self.a,self.b), (Some((a,_)),Some((b,_))) if a == b);
+        let mut seen = HashMap::<[u32;3],usize>::new();
+        mesh.tris.iter().map(move |&tri| {
+            if !comparable { return true; }
+            if !self.triangles_same {
+                let key = face_key(tri);
+                let n = seen.entry(key).or_default();
+                *n += 1;
+                if *n > self.shared_faces.get(&key).copied().unwrap_or(0) { return true; }
+            }
+            tri.iter().any(|&v| self.changed_verts.get(v as usize) == Some(&true))
+        })
+    }
+
     pub fn status(&self) -> &'static str {
         match (self.a, self.b) {
             (None, _) => "only in B",
@@ -65,9 +149,15 @@ pub struct ModelDiff {
     pub identical_files: bool,
     pub bytes: [usize; 2],
     pub textures: Vec<TexDiff>,
+    // Rows for each exact image name, in occurrence order within that name.
+    texture_rows: HashMap<String, Vec<usize>>,
     pub meshes: Vec<MeshDiff>,
+    mesh_rows: HashMap<PrimitiveKey, usize>,
     pub joints_same: bool,
+    pub rig: crate::rig_diff::RigDiff,
+    pub scene: crate::scene_diff::SceneDiff,
     pub clips: [Vec<String>; 2],
+    pub clip_diffs: Vec<crate::clip_diff::ClipDiff>,
 }
 
 impl ModelDiff {
@@ -89,7 +179,7 @@ pub fn texture_diff(name: &str, a: Option<&Texture>, b: Option<&Texture>, parts:
     let b_size = b.map(|t| [t.w, t.h]);
     let size = [a_size.map_or(0, |s| s[0]).max(b_size.map_or(0, |s| s[0])), a_size.map_or(0, |s| s[1]).max(b_size.map_or(0, |s| s[1]))];
     let [w, h] = size;
-    let mut d = TexDiff { name: name.into(), a_size, b_size, size, resized: a_size.is_some() && b_size.is_some() && a_size != b_size, changed: 0, total: w * h, mask: vec![0; w * h], bbox: None, by_part: vec![], };
+    let mut d = TexDiff { name: name.into(), a_index: None, b_index: None, a_size, b_size, size, resized: a_size.is_some() && b_size.is_some() && a_size != b_size, changed: 0, total: w * h, mask: vec![0; w * h], bbox: None, by_part: vec![], };
     let (Some(a), Some(b)) = (a, b) else {
         d.mask.fill(1);
         d.changed = w * h;
@@ -120,69 +210,129 @@ pub fn texture_diff(name: &str, a: Option<&Texture>, b: Option<&Texture>, parts:
     d
 }
 
-/// Compares two opened exports. Textures are matched by image name, meshes by name.
-pub fn diff(a: &Model, at: &[Option<Texture>], b: &Model, bt: &[Option<Texture>], parts: Option<&Parts>, tol: u8) -> ModelDiff {
-    let mut names: Vec<String> = a.images.iter().map(|i| i.name.clone()).collect();
-    for i in &b.images {
-        if !names.contains(&i.name) {
-            names.push(i.name.clone());
-        }
+/// Match exact image names, pairing repeated names in each file's image order.
+fn image_pairs(a: &Model, b: &Model) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut available: HashMap<&str, VecDeque<usize>> = HashMap::new();
+    for (i, image) in b.images.iter().enumerate() {
+        available.entry(&image.name).or_default().push_back(i);
     }
-    fn find<'t>(m: &Model, ts: &'t [Option<Texture>], n: &str) -> Option<&'t Texture> {
-        m.images.iter().position(|i| i.name == n).and_then(|i| ts.get(i)).and_then(|t| t.as_ref())
+    let mut pairs = Vec::new();
+    let mut used = vec![false; b.images.len()];
+    for (i, image) in a.images.iter().enumerate() {
+        let j = available.get_mut(image.name.as_str()).and_then(VecDeque::pop_front);
+        if let Some(j) = j { used[j] = true; }
+        pairs.push((Some(i), j));
     }
-    let mut textures = Vec::new();
-    for n in &names {
-        let (ta, tb) = (find(a, at, n), find(b, bt, n));
-        let same_bytes = matches!((a.images.iter().find(|i| &i.name == n), b.images.iter().find(|i| &i.name == n)), (Some(x), Some(y)) if x.bytes == y.bytes);
-        if same_bytes {
-            let s = ta.map(|t| [t.w, t.h]).unwrap_or([0, 0]);
-            let name = n.trim_end_matches(".png").to_owned();
-            textures.push(TexDiff { name, a_size: Some(s), b_size: Some(s), size: s, resized: false, changed: 0, total: s[0] * s[1], mask: vec![0; s[0] * s[1]], bbox: None, by_part: vec![] });
-        } else {
-            textures.push(texture_diff(n.trim_end_matches(".png"), ta, tb, parts, tol));
-        }
+    pairs.extend(used.iter().enumerate().filter(|(_, seen)| !**seen).map(|(j, _)| (None, Some(j))));
+    pairs
+}
+
+fn compare_meshes(a: &Model, b: &Model) -> (Vec<MeshDiff>, HashMap<PrimitiveKey, usize>) {
+    let a_sources = primitive_sources(a);
+    let b_sources = primitive_sources(b);
+    let weight_a = crate::weight_diff::Context::new(&a.glb);
+    let weight_b = crate::weight_diff::Context::new(&b.glb);
+    let material_a = crate::material_diff::Context::new(&a.glb);
+    let material_b = crate::material_diff::Context::new(&b.glb);
+    let mut remaining: HashMap<_, _> = b_sources.iter().enumerate()
+        .map(|(i, (key, _))| (key, i)).collect();
+    let mut pairs = Vec::new();
+    for (ai, (key, _)) in a_sources.iter().enumerate() {
+        pairs.push((key, Some(ai), remaining.remove(key)));
     }
-    let mut mnames: Vec<String> = a.meshes.iter().map(|m| m.name.clone()).collect();
-    for m in &b.meshes {
-        if !mnames.contains(&m.name) {
-            mnames.push(m.name.clone());
-        }
+    for (bi, (key, _)) in b_sources.iter().enumerate() {
+        if remaining.contains_key(key) { pairs.push((key, None, Some(bi))); }
     }
-    let meshes = mnames
-        .iter()
-        .map(|n| {
-            let ma = a.meshes.iter().find(|m| &m.name == n);
-            let mb = b.meshes.iter().find(|m| &m.name == n);
-            let mut d = MeshDiff {
-                name: n.clone(),
-                a: ma.map(|m| (m.pos.len(), m.tris.len())),
-                b: mb.map(|m| (m.pos.len(), m.tris.len())),
-                moved_vertices: 0,
-                uv_changed_vertices: 0,
-                triangles_same: false,
-                changed_verts: vec![],
-            };
-            if let (Some(x), Some(y)) = (ma, mb) {
-                if x.pos.len() == y.pos.len() && x.uv.len() == y.uv.len() {
-                    let moved: Vec<bool> = x.pos.iter().zip(&y.pos).map(|(p, q)| (0..3).any(|k| (p[k] - q[k]).abs() > 1e-6)).collect();
-                    let uv: Vec<bool> = x.uv.iter().zip(&y.uv).map(|(p, q)| (0..2).any(|k| (p[k] - q[k]).abs() > 1e-7)).collect();
-                    d.moved_vertices = moved.iter().filter(|&&c| c).count();
-                    d.uv_changed_vertices = uv.iter().filter(|&&c| c).count();
-                    d.changed_verts = moved.iter().zip(&uv).map(|(a, b)| *a || *b).collect();
-                }
-                d.triangles_same = x.tris == y.tris;
+    let mut rows = HashMap::new();
+    let mut meshes = Vec::with_capacity(pairs.len());
+    for (key, ai, bi) in pairs {
+        rows.insert(key.clone(), meshes.len());
+        let ma = ai.map(|i| &a.meshes[i]);
+        let mb = bi.map(|i| &b.meshes[i]);
+        let a_source = ai.map(|i| a_sources[i].1);
+        let b_source = bi.map(|i| b_sources[i].1);
+        let weights = crate::weight_diff::compare(
+            [&weight_a, &weight_b],
+            [a_source.zip(ma.map(|m| m.pos.len())), b_source.zip(mb.map(|m| m.pos.len()))],
+        );
+        let mut d = MeshDiff {
+            name: ma.or(mb).expect("one side of mesh pair exists").name.clone(),
+            a_source,
+            b_source,
+            weights,
+            material: crate::material_diff::compare([&material_a, &material_b], [a_source, b_source]),
+            geometry_triangles_a: 0,
+            geometry_triangles_b: 0,
+            a: ma.map(|m| (m.pos.len(), m.tris.len())),
+            b: mb.map(|m| (m.pos.len(), m.tris.len())),
+            moved_vertices: 0,
+            uv_changed_vertices: 0,
+            triangles_same: false,
+            changed_verts: vec![],
+            shared_faces: HashMap::new(),
+        };
+        if let (Some(x), Some(y)) = (ma, mb) {
+            if x.pos.len() == y.pos.len() && x.uv.len() == y.uv.len() {
+                let moved: Vec<bool> = x.pos.iter().zip(&y.pos).map(|(p, q)| (0..3).any(|k| (p[k] - q[k]).abs() > 1e-6)).collect();
+                let uv: Vec<bool> = x.uv.iter().zip(&y.uv).map(|(p, q)| (0..2).any(|k| (p[k] - q[k]).abs() > 1e-7)).collect();
+                d.moved_vertices = moved.iter().filter(|&&c| c).count();
+                d.uv_changed_vertices = uv.iter().filter(|&&c| c).count();
+                d.changed_verts = moved.iter().zip(&uv).map(|(a, b)| *a || *b).collect();
             }
-            d
-        })
-        .collect();
+            d.triangles_same = x.tris == y.tris;
+            if !d.triangles_same && x.pos.len() == y.pos.len() {
+                let right = face_counts(y);
+                d.shared_faces = face_counts(x);
+                d.shared_faces.retain(|key, n| {
+                    *n = (*n).min(right.get(key).copied().unwrap_or(0));
+                    *n > 0
+                });
+            }
+        }
+        if d.status() != "same" {
+            d.geometry_triangles_a = ma.map_or(0, |m| d.geometry_flags(m).filter(|v| *v).count());
+            d.geometry_triangles_b = mb.map_or(0, |m| d.geometry_flags(m).filter(|v| *v).count());
+        }
+        meshes.push(d);
+    }
+    (meshes, rows)
+}
+
+/// Compares two opened exports. Images and meshes retain their names in reports.
+pub fn diff(a: &Model, at: &[Option<Texture>], b: &Model, bt: &[Option<Texture>], parts: Option<&Parts>, tol: u8) -> ModelDiff {
+    let mut textures = Vec::new();
+    let mut texture_rows: HashMap<String, Vec<usize>> = HashMap::new();
+    for (ai, bi) in image_pairs(a, b) {
+        let left = ai.map(|i| &a.images[i]);
+        let right = bi.map(|i| &b.images[i]);
+        let raw_name = &left.or(right).expect("image pair has at least one side").name;
+        let name = raw_name.trim_end_matches(".png");
+        let ta = ai.and_then(|i| at.get(i)).and_then(Option::as_ref);
+        let tb = bi.and_then(|i| bt.get(i)).and_then(Option::as_ref);
+        let mut row = if matches!((left, right), (Some(x), Some(y)) if x.bytes == y.bytes) {
+            let s = ta.map(|t| [t.w, t.h]).unwrap_or([0, 0]);
+            TexDiff { name: name.to_owned(), a_index: ai, b_index: bi, a_size: Some(s), b_size: Some(s), size: s, resized: false, changed: 0, total: s[0] * s[1], mask: vec![0; s[0] * s[1]], bbox: None, by_part: vec![] }
+        } else {
+            texture_diff(name, ta, tb, parts, tol)
+        };
+        row.a_index = ai;
+        row.b_index = bi;
+        texture_rows.entry(raw_name.clone()).or_default().push(textures.len());
+        textures.push(row);
+    }
+    let (meshes, mesh_rows) = compare_meshes(a, b);
     ModelDiff {
         identical_files: a.glb.to_bytes() == b.glb.to_bytes(),
         bytes: [a.file_len, b.file_len],
         textures,
+        texture_rows,
         meshes,
+        mesh_rows,
         joints_same: a.joint_names == b.joint_names,
+        rig: crate::rig_diff::compare(a, b),
+        scene: crate::scene_diff::compare(&a.glb, &b.glb),
         clips: [a.clips.clone(), b.clips.clone()],
+        clip_diffs: crate::clip_diff::compare(&a.glb, &b.glb),
     }
 }
 
@@ -207,10 +357,10 @@ pub fn untouched_parts(d: &ModelDiff, parts: &Parts, sides: [Side; 2]) -> Vec<Ve
             for &(id, n) in &t.by_part {
                 hit[id as usize] |= n > 0;
             }
-            for s in &sides {
+            for (s, index) in sides.iter().zip([t.a_index, t.b_index]) {
                 for (mi, m) in s.model.meshes.iter().enumerate() {
                     let Some(img) = m.image else { continue };
-                    if s.model.images[img].name.trim_end_matches(".png") != t.name {
+                    if Some(img) != index {
                         continue;
                     }
                     for (&c, &p) in s.changed[mi].iter().zip(&s.tri_parts[mi]) {
@@ -223,26 +373,33 @@ pub fn untouched_parts(d: &ModelDiff, parts: &Parts, sides: [Side; 2]) -> Vec<Ve
         .collect()
 }
 
-/// Triangles of `model` that changed: a moved vertex or new UV, or a changed pixel in its texture area (by mesh).
+/// Per primitive: geometry edits, unmatched faces or changed paint sampled by the triangle.
 pub fn changed_triangles(model: &Model, d: &ModelDiff) -> Vec<Vec<bool>> {
     let by_paint = paint_changed_triangles(model, d);
     model
         .meshes
         .iter()
-        .zip(by_paint)
-        .map(|(m, paint)| {
-            let verts = d.meshes.iter().find(|x| x.name == m.name).map(|x| &x.changed_verts).filter(|v| v.len() == m.pos.len());
-            m.tris.iter().zip(paint).map(|(t, p)| p || verts.is_some_and(|v| t.iter().any(|&i| v[i as usize]))).collect()
+        .zip(by_paint).zip(primitive_sources(model))
+        .map(|((m, paint),(key,_))| {
+            let Some(&row) = d.mesh_rows.get(&key) else { return paint };
+            d.meshes[row].geometry_flags(m).zip(paint).map(|(g,p)| g || p).collect()
         })
         .collect()
 }
 
 fn paint_changed_triangles(model: &Model, d: &ModelDiff) -> Vec<Vec<bool>> {
+    let mut occurrences: HashMap<&str, usize> = HashMap::new();
+    let image_rows: Vec<_> = model.images.iter().map(|image| {
+        let n = occurrences.entry(&image.name).or_default();
+        let row = d.texture_rows.get(&image.name).and_then(|rows| rows.get(*n)).copied();
+        *n += 1;
+        row
+    }).collect();
     model
         .meshes
         .iter()
         .map(|m| {
-            let Some(td) = m.image.and_then(|i| d.textures.iter().find(|t| t.name == model.images[i].name.trim_end_matches(".png"))) else {
+            let Some(td) = m.image.and_then(|i| image_rows[i]).map(|row| &d.textures[row]) else {
                 return vec![false; m.tris.len()];
             };
             if td.changed == 0 {

@@ -84,7 +84,13 @@ Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up,
 | Command | What it does |
 |---|---|
 | `view [file.glb]` | The window. With no file it opens Compare, with a file it opens Inspect. Options: `--page inspect\|compare\|swap\|mark`, `--a`, `--b`, `--clip`, `--time`, `--size field\|battle\|close`, `--part`, `--touch`, `--reuse`, `--region U0,V0,U1,V1`, `--texture`, `--changes`, `--dead`, `--tol N`, `--advanced`, `--screenshot out.png` |
-| `compare a.glb b.glb` | What changed from A to B: pixels per texture and per part, meshes, skeleton, clips. `--tol N`, `--json` |
+| `compare a.glb b.glb`, `compare-tree` | Compare textures, materials, meshes, rigs, weights, animation keys, and scene placement, for two files or two folders. Use `--fail-on` to gate selected changes. |
+| `inventory`, `contact-sheet` | Catalog GLBs and build labeled thumbnail sheets. |
+| `textures`, `clips` | List or extract embedded textures, inspect animation keys, and save a GLB with a selected clip. |
+| `sprite-sheet`, `sprite-frames` | Render animation frames to PNG sheets and assemble Godot SpriteFrames resources. |
+| `ffix search`, `ffix field`, `ffix model` | Look up scenes and assets in a [local FFIX reference library](skills/gaw/references/ff9.md). |
+| `lrview`, `smrpg` | Inspect local Lightning Returns texture sets or browse and paint a Super Mario RPG catalog. `smrpg --mcp` serves the catalog over stdio. |
+| `terrain`, `locks` | Analyze and erode heightfields, or measure locks on alpha-cut hair cards. |
 | `report [file.glb]` | Triangles, data arrays, joints, clips, dead triangles by body region, `--coverage SIZE` for unused texels |
 | `uv [file.glb]` | UV islands with density, the texels two surfaces share, and with `--part` what painting that part touches |
 | `swap in.glb --image NAME --png painted.png --out new.glb` | Safe swap with checks. Never overwrites |
@@ -109,6 +115,8 @@ Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up,
 | `render --out view.png` | Save the model view and texture without opening a window |
 
 Run `gaw help` for every option. Add `--json` to most commands for machine-readable output.
+
+The [GAW skill index](skills/gaw/SKILL.md) covers command workflows and the Blender, hair, texture, and terrain helpers. Build the SMRPG catalog from your own extracted files; GAW does not ship a catalog or game data.
 
 ## How the comparison works
 

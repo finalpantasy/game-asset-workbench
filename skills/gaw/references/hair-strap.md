@@ -89,6 +89,100 @@ Still crop the sheets at full resolution and look. Passing these checks is neces
 
 `gaw judge --strands MODEL.glb [--ref STOCK.glb] [--out-dir D]` measures the direction painted strands run and scores how well they continue across UV seams. It separates bad hair layouts from good ones, but it also flags stock hair, so use it to compare versions, not as a pass/fail gate. Seam maps in `--out-dir`: green continues, red breaks.
 
+## locks (measure, build in Blender, score)
+
+Rebuilds stock card hair as real 3D strands from measured numbers, not from pictures.
+
+1. Measure: `gaw locks MODEL.glb --out-dir D [--mesh 3 --cell 0.003 --cut 0.5 --min-rows 4]`. It reuses the `hair` flow and strand coordinates (u across, v root to tip), rasterizes each chart, keeps cells where stock alpha passes the cut, and traces runs row by row into locks. It writes `locks.json` (head frame, locks with rows: surface points `x` across each run, width, normal) and `visible.bin` (f32 xyz per visible cell). Zidane: 77 locks, 333,323 visible cells, about 0.3 s.
+2. Build: `tools/lockkit/run_blender.ps1 tools/lockkit/build_locks.py D/locks.json OUT`. One parametric bpy script; tune the variables at its top. Writes `locks-hd.glb`, `.blend`, `build.json`.
+3. Score: `tools/lockkit/run_blender.ps1 tools/lockkit/score_locks.py STOCK.glb D CAND.glb OUT`. Writes `score.json`, a six-view `sheet.png` (rows: stock, candidate on the hairless head, one color per strand) and `sil-front/side/top.png` (gray both, red stock missed, blue candidate extra). Numbers: coverage of stock's visible hair within 0.006 (points inside the new volume count), stray candidate surface far from stock hair, silhouette IoU front/side/top (candidate triangles rasterized exactly), mesh checks.
+
+`run_blender.ps1` waits on `logs/HEAVY.lock`, runs Blender headless at BelowNormal, and kills it by PID after 10 minutes.
+
+How `build_locks.py` makes strands, in order:
+1. u-lines: one strand per constant-u line per chart, `SPLIT_W` apart, placed on each row's measured surface points, width clamped to the cutout edge.
+2. Fill pass (`FILL`): cutout the u-lines missed (spike tips, slivers) is traced as extra strands that start `FILL_LEAD` rows early, under the mass.
+3. Seam joins (`JOIN_*`): a u-line stops at its chart's edge, which is a UV seam, not the end of the hair. Each end joins the nearest start ahead of it that runs the same way, so strands cross charts.
+4. End test (`PROBE`): an open end with stock hair continuing past it is a seam end (kept wide, pushed `EXTEND` further); otherwise it is a real tip and tapers to a point. Only real roots get `ROOT_TAPER`.
+5. Variety (`VARY_THICK`, `VARY_LIFT`): random per-strand thickness and normal offset, against the ribbed-tube look.
+
+Zidane results (glTF space, build and score about 1 to 2 minutes each). Scores from 11-18 on rasterize the candidate exactly; earlier IoU splatted vertices and read about 0.2 low, so only the rescored E row compares:
+
+| Build | Coverage | IoU front / side / top | Tris | Notes |
+|---|---|---|---|---|
+| E, u-lines only | 0.816 | 0.918 / 0.923 / 0.964 | 19,700 | sawtooth shelf at chart seams, missed spike tips |
+| G, + fill pass | 0.861 | 0.959 / 0.956 / 0.967 | 25,696 | tips filled, pebbles near the ear |
+| H, + variety | 0.898 | 0.957 / 0.954 / 0.962 | 25,696 | less corrugated |
+| J, + seam joins and end test (default) | 0.898 | 0.954 / 0.954 / 0.962 | 25,330 | shelf gone, strands run continuous; 271 strands |
+| K, stricter end test | 0.894 | 0.949 / 0.949 / 0.961 | 24,310 | more pointed ends, part of the shelf back |
+| F, E + `FOLLOW 0.75` (old scorer) | 0.857 | | | busier side band; `FOLLOW` stays 0 |
+
+Gotchas:
+- Raw glTF space is upright (up +y, front -z). Blender's import shows the model posed, so the scorer strips the armature modifier and parent first.
+- `u` and `v` are not model units. Spacing and width must use the measured scale (surface length of a run divided by its u span), or strands come out thin with gaps.
+- Splitting a run by its chord makes wings; place splits along the measured surface points `x`.
+- Building one tube per traced lock makes ledges where a child splits off a parent. Building strands along constant-u lines per chart avoids that.
+- Score silhouettes from triangles, not from vertex splats: long strand faces leave splat holes that read as missed hair.
+- The glTF round trip does not keep the per-strand color attribute reliably; the scorer colors each connected piece itself.
+- Open on J: some bang ends near the eyes end blunt (the end test reads the hair layer underneath as a continuation), a few elbows where joined strands change direction, lower nape still busy.
+
+### Paint, assemble, check (game-ready GLB)
+
+`build_locks.py` also gives every strand its own tile in one `ATLAS` px atlas (`TILE_W` px around, length to scale, packed column first; texel density drops 4% per try until all fit). Each loop's UV runs around the tube and root to tip; caps sit on the side away from the head. It writes `strands.json` (tile, outward side, length, center per strand).
+
+The two scripts below run on system Python with numpy, scipy and Pillow. Do not pass `-I`: scipy sits in the user site-packages.
+
+4. Paint: `python tools/lockkit/paint_locks.py STOCK.glb D BUILD`. Writes `BUILD/locks-hd.png` and `paint.json`. Base color comes from stock's hair texture: it samples stock hair triangles (alpha 0.5 and up), then takes the inverse-distance mean of the 10 nearest along each strand's centerline, smoothed along the strand. A grade pulls hue toward the warm target (`TARGET_HUE` 73, `HUE_KEEP` 0.4) and sets chroma and lightness, with a knee so highlights do not wash out. Then it adds shading around the strand, fibers with dark gaps, a gentle wave, a darker root and a sheen band.
+5. Assemble: `python tools/lockkit/assemble_locks.py STOCK.glb D BUILD OUT.glb`. The measured hair triangles leave the head mesh, and the strands become a new mesh `mesh2` with image `98_2`, placed after the head. Every other byte of STOCK stays. Writes `OUT.report.json`.
+   - Separate mesh because Memoria reads one material per mesh and wires the blink by mesh index (the head is index 3). Merging the strands into the head would break both.
+   - Weights: stock hair is rigid on one joint (Zidane: joint 8, weight 1.0). The script asserts that and gives every strand vertex the same joints and weights.
+   - Push-out: strand vertices up to `PUSH_DEPTH` behind the face, ears or neck move `PUSH_GAP` in front of the nearest skin. Zidane: 761 of 18,635 moved, max 0.053, none left behind.
+6. Check: `gaw report OUT.glb`, `gaw fbx OUT.glb --out F --mod-layout --keep-overlays --readback`, `gaw deform-check OUT.glb --ref STOCK.glb --out-dir C`. Review sheet: `run_blender.ps1 tools/lockkit/review_locks.py STOCK.glb D OUT.glb sheet.png` (unlit, textured, alpha cut 0.5; top row stock, bottom row new).
+
+Zidane, build L (J geometry plus the atlas), 11-18: head mesh 547 tris, `mesh2` 25,330 tris. `gaw report` lists 2,442 dead triangles in `mesh2`; these are the end caps, which sample one texel by design. FBX read-back matches (0 px differ in 5 views); textures are 98_0, 98_1 and 98_2 (3 MB). Deform check passes: intersection 7.59 against stock's 10.11, weight errors 0. On the review sheet the hair takes the warm color and keeps stock's shape, but lock separation reads weaker than stock's dark grooves, and the bang tips are still blunt. Not tested in game yet.
+
+Close-up review (`review_locks.py ... close`, four 720 px shots) showed L as round tubes ("fingers"), blunt ends and floating chips. Blade builds M to S (11-18) did not fix the look:
+- Defaults are now blades (`SPLIT_W` 0.14, `THICK_RATIO` 0.12, `ALT_LIFT` 0.7, `SEAM_TIP_FLOOR` 0, `MIN_LEN` 0.1, `TRI_BUDGET` 40000). To rebuild J or L, pass the old values as `KEY=VALUE` arguments; `build.json` lists every value used. `paint_locks.py` and `assemble_locks.py` take the same `KEY=VALUE` overrides.
+- Flat blades show geometry faults that tubes hid. Ring frames now keep the side axis from flipping. `unhook` trims curled ends, `split_jumps` (`JUMP_MAX`) cuts a strand where the u-line jumps to another card layer, and `split_kinks` (`KINK_DEG`) cuts at sharp bends. Blades bending over 45° dropped from 60 to 3.
+- Still bad on S: the ear and nape layers render as a clutter of small blades at mixed angles, kink cuts leave a hole in the back, and the paint reads as smooth plastic. Blade paint projects stock's texel at each texel's 3D point (`exact_paint`, 99% exact hits), but upscaled 4x it loses stock's crisp grooves.
+- Conclusion: tracing u-lines cannot recover stock's layered cards.
+
+### Cut cards (current best, 11-19)
+
+Instead of new strands, cut each stock hair card to its painted outline. Stock's surface, layer order and UVs carry over; only the alpha-tested cutout becomes real geometry with a smooth edge.
+
+1. `python tools/lockkit/cut_cards.py STOCK.glb D BUILD`: first drops stock's doubled triangles (Zidane: 113 pairs with the same corners and UVs; the material is double-sided anyway). Then, for each hair triangle, it traces the 0.5 contour of stock's alpha (blurred `ALPHA_BLUR` 0.7 texels, `GRID` 2 cells per texel, linear crossings), clips it exactly to the triangle and maps it to 3D through barycentrics. Writes `cut-raw.glb` (Zidane: 1.04M tris, 7 s) and `locks-hd.png`. The texture is stock's, with every texel that is not solid on-hue hair refilled from the nearest one that is: cut-away and fringe texels (alpha under `FRINGE_A` 0.9) and stock's stray pink or green tip texels (more than `HUE_OUT` 35° off the hair hue; Zidane has 9). It is then regraded warm (`paint_locks.grade`), 4x Lanczos with an unsharp mask (`SHARPEN`), alpha solid so the material's cutoff cannot re-cut the edge. `GRADE=0` keeps stock colors. The graded stock-size color is also saved as `locks-hd-512.png`. For a 4096 texture: `UPSCALER=esrgan UPSCALE=8 ESRGAN_GRAIN=1.8 ESRGAN_GRAIN_LEN=10` (texkit, see `ship.md`). Real-ESRGAN alone smooths the strand lines into soft bands; the grain draws them back along the hair's own direction.
+2. `run_blender.ps1 tools/lockkit/finish_cards.py BUILD [DEG]`: welds, limit-dissolves the flat interior grids (0.5°, UV delimit), triangulates. Writes `cut-flat.glb` (Zidane: 3,689 tris, 83 s).
+3. `python tools/lockkit/cut_cards.py normals BUILD [THICK=0.04] [WIDTH_RATIO=0.6]`: copies normals back from `cut-raw.glb` (nearest raw vertex in position plus UV), gives each card thickness, and writes `locks-hd.glb`. `THICK=0` keeps flat cards.
+   - A back sheet sits toward the head ("out" is away from the hair's center, per vertex off stock's normals), with side walls on the outline. The back reuses the front's UVs and normals, so it shades like stock's double-sided cards.
+   - Thickness at each point is the smaller of `THICK` and `WIDTH_RATIO` times the lock's local half width. The half width is the largest distance-to-outline within `HW_R` 2 texels (`halfwidth.npy`, written by the cut step). Pointed tips thin out instead of ending in square stubs.
+   - Wall UVs step inward from the outline by the wall's own height (along the distance gradient, `dist.npy`). A wall then shows the hair just inside the edge; without that, one edge texel stretches across it as streaks.
+   - Polygon cuts thin to 0 (`END_SLOPE` 1, a 45 degree bevel). These are open edges whose midpoint sits `END_DIST` 1.5 texels or more inside the alpha outline, where stock's polygon edge cuts through solid hair rather than following a lock's edge. Zidane has 194 of them out of 1,596 open edges, carrying 85% of the open-edge length. Distance is measured only to cuts on the same card, and cut edges get no wall.
+4. Assemble with `PUSH_DEPTH=0` (the geometry is stock's own surface), then check and review as above.
+5. Crown cap: `python tools/lockkit/grade_cap.py OUT.glb STOCK_98_0.png HD_98_0.png BUILD CAP.png`, then `gaw swap OUT.glb --image 98_0 --png CAP.png --out NEW.glb`. The head mesh keeps hair painted on its scalp (the crown between the bangs, the band behind the ear), and the cards' grade leaves it olive. This gives those texels the cards' exact move (`cut.json` grade stats). The mask is found on stock-size paint: the head mesh's largest UV island, Lab hue over 62-76 and L under 66-54, regions of 300 texels or more (eyebrows, lash lines and the mouth drop out). Hue alone takes the yellow forehead skin, and lightness alone takes the shaded ear and jaw. Texels outside the mask keep their bytes; `CAP-cap.json` records the counts.
+
+Zidane cut-a: `mesh2` 3,687 tris. FBX read-back 0 px differ; deform check passes (intersection 11.06 against stock's 10.11). `gaw report` lists 597 dead triangles on the head joint: slivers along the cut edge that cover under 0.01 texel², harmless. Close-ups: the stair-step cutout edges are gone and every layer sits where stock's does. Cut-a's color read pale peach: `paint_locks.py`'s default grade lifts the median L from 57 to 66, raises the shadows (5th percentile 30 to 38) and caps highlights near 81 at the knee.
+
+Cut-b, the current default (`CUT_GRADE` in `cut_cards.py`): `TARGET_L` 60, `CONTRAST` 1.1, `KNEE_L` 80, `KNEE_SLOPE` 0.5, `TARGET_CHROMA` 58, `HI_KEEP` 0.7, and the new `HUE_RAMP` 4, which turns hue about 4° warmer-to-yellower per 10 L above the median so shadows run orange-brown and highlights gold. Hair texels on the stock mask: L 29 / 60 / 85 (5th, 50th, 95th percentile) against stock's 30 / 57 / 84; L spread 18.1 against 17.0; chroma 52 against 44; hue 73 against 89. Any `paint_locks.py` grade parameter can be passed to `cut_cards.py` as `KEY=VALUE`. Same geometry as cut-a; FBX read-back 0 px differ.
+
+Cut-s (11-19, "make some improved 4k+ textures"): cut-p geometry with all three sheets at 4096. Body and face sheets (98_0, 98_1): texkit `METHOD=x4x4`, no grain. Hair (98_2): x4x4 plus stroke grain 1.8, length 10. Close-ups: eyes, buckles and edges are crisp with no pixel stairs or stipple; cloth and skin are smoother than stock; hair shows fine strands along its direction instead of cut-p's zigzag; a faint swirl remains at the crown parting. FBX read-back OK, deform check passes. `judge` against stock: mean FLIP over views 0.165 (cut-p 0.078). Every texel changed, and the hair carries most of it. Body texture review: `review_locks.py ... body` (face, chest, belt, boots). Cut-r is the same build with plain Real-ESRGAN hair (rejected: soft bands). Its crown cap kept stock's olive paint (fixed in cut-t). Not tested in game.
+
+Cut-v, the current best (11-19, "Fix the seam"): cut-u with seam stitching in `strand_paint.py` (on by default, `STITCH_D` 28). A UV seam is an edge two hair triangles share on the model while their paint sits more than `SEAM_MIN` 6 px apart on the sheet. Zidane has 91 pairs, several crossing painted bangs. At each pair the smaller side takes the other side's strands continued across the edge. Each texel follows its own flow back to the edge and reads the other side's color there. A stroke noise along the flow decides which strands switch, so the two patterns interleave. Two attempts failed: a half-and-half cross-fade double-exposed into a soft blurred band, and a mirror across the edge turned angled strands into V-shaped zigzags. Without the inside-the-other-triangle check, samples also left a dark arc on the back. Compare shows identical meshes; FBX read-back 0 px. Open: one short faint stretch remains on the three-quarter view; the crown cap and tail have no strands. Not tested in game.
+
+Cut-u (11-19, "make an actual nice new texture with ... really fine hair strands"): cut-t with 98_2 repainted by `python tools/texkit/strand_paint.py STOCK.glb MEASURE_DIR BUILD/locks-hd.png OUT.png`, then `gaw swap --image 98_2`. It draws about 80,000 strands, each one to two pixels wide, at 4096 (100 s, below-normal priority). The flow comes from stock's own paint strokes (a structure tensor taken only well inside the alpha, because stock's colors behind the cutout are junk and bent the flow). It adds the lock outline, so strands run into the tips. The base is the cut-s sheet blurred 6 px along the flow; 14 px smeared the dark lock gaps. Each strand has one lightness; the mean over the hair is zero, so the color stays cut-t's. Lightening moves channels toward 1 instead of multiplying, because multiplied light strands clip red and turn green-yellow. `FLOW_DEBUG=1` writes the flow as ticks on the stock sheet. Close-ups show separate strands on every card where cut-t was smooth; compare shows identical meshes; FBX read-back 0 px. Its seams were fixed in cut-v. The crown cap and tail on 98_0 have no strands yet. Not tested in game.
+
+Cut-t (11-19, "Match crown cap"): cut-s plus `grade_cap.py` on 98_0. It changed 2.4% of the 4096 sheet's texels: the crown, the band behind the ear and the sideburn. Seen from the front, the olive patch between the bangs is now warm gold-brown like the cards, with no orange edge on the forehead skin. Meshes, skeleton, 98_1 and 98_2 are identical to cut-s (`compare`), so cut-s's deform pass holds. FBX read-back 0 px differ in 5 views. Open: the tail (another island of the head mesh) is still stock olive. Not tested in game.
+
+Cut-p (11-19): cut-n plus polygon cuts thinned to 0 (`END_SLOPE` 1). This removed cut-n's square stubs and the light notched block at the front-left bangs, which now end in points like stock's. The side, back and crown views are unchanged. 9,470 tris (walls dropped on the cut edges). FBX read-back 0 px differ; deform check passes (intersection 9.39 against stock's 10.11). `END_SLOPE` 0.5 (cut-q) looked nearly the same. Cut-p has not been run in game yet.
+
+Cut-n (11-19): `THICK` 0.04 with the width cap. Thickness runs 0.008 at the 5th percentile, 0.012 median, 0.04 at the most (about 6 texels). Same 9,840 tris. FBX read-back 0 px differ; deform check passes (intersection 9.08 against stock's 10.11). Dead triangles in `mesh2` fell from 4,374 to 1,246 now that walls have UV width. Seen from the front, the side and bang locks read as solid locks. A few square ends remain at the front-left bangs.
+- Uniform 0.025 and 0.04 (builds j, k) looked worse than thin cards. Side locks seen edge-on showed their walls as square blocks streaked with one stretched edge texel. The width cap and wall UVs (builds l to n) fixed that.
+
+Cut-i (thin, 11-18): `mesh2` 9,840 tris (3,324 front, the same on the back, 3,192 wall), card thickness 0.01 (about 1.5 texels). FBX read-back 0 px differ; deform check passes (intersection 9.27 against stock's 10.11). `gaw report` counts 4,374 dead triangles in `mesh2`: the walls by design (their UVs run along the edge with no width) plus edge slivers. Close-ups look nearly the same as flat cut-b at these angles; the thickness shows at grazing views and the silhouette.
+- Do not thicken `cut-raw.glb` before `finish_cards.py`. Builds e to h tried that: the back sheet would not limit-dissolve (155k tris kept) and Blender ran 7 minutes. Thickening the finished front costs nothing.
+- Builds e and f showed pink and green specks at the bang tips: wall strips stretched stock's fringe and stray tip texels. The texel refill above removed them.
+Not tested in game.
+
 ## shells
 
 `gaw shells file.glb` lists each connected piece of every mesh: closed or open, thickness, bones, nearest piece, and LOOSE or LOOSE CARD status. Run it after any geometry edit. A new LOOSE piece is a floating part.

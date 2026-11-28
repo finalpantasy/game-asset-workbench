@@ -36,13 +36,13 @@ pub fn check_out(input: &Path, out: &Path) -> Result<PathBuf, String> {
 }
 
 /// Swaps, checks, and describes the change. Also returns the new file opened as a model.
-pub fn run(model: &Model, image: &str, png: &[u8], parts: Option<&Parts>) -> Result<(Outcome, Model), String> {
-    let s = swap::swap(model, image, png)?;
+pub fn run(model: &Model, image: usize, png: &[u8], parts: Option<&Parts>) -> Result<(Outcome, Model), String> {
+    let s = swap::swap_index(model, image, png)?;
     let b = Model::from_bytes(&s.bytes)?;
     let mut d = diff::diff(model, &image_textures(model), &b, &image_textures(&b), parts, 0);
     let name = |id: u8| parts.map(|p| p.name(id).to_owned()).unwrap_or_else(|| format!("part {id}"));
     let changed = diff::changed_triangles(&b, &d);
-    let ti = d.textures.iter().position(|t| t.name.trim_end_matches(".png") == s.image.trim_end_matches(".png"));
+    let ti = d.textures.iter().position(|t| t.b_index == Some(image));
     let tex = ti.map(|i| d.textures.swap_remove(i));
     let t = tex.as_ref();
     let mut shows: Vec<(String, usize)> = Vec::new();

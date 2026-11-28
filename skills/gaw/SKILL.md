@@ -1,6 +1,6 @@
 ---
 name: gaw
-description: Use when working on a 3D game asset (character GLB, UVs, textures, hair, straps) with the Game Asset Workbench program `gaw`, or when the user says "Mark & fix request", "Look at workbench request", "compare against stock", "judge", "sewing pattern UVs", "ship textures", "blink boxes", or names any gaw command.
+description: Use when working on a 3D game asset (character GLB, UVs, textures, hair, straps) with the Game Asset Workbench program `gaw`, or when the user says "Mark & fix request", "Look at workbench request", "compare against stock", "judge", "sewing pattern UVs", "ship textures", "blink boxes", or names any gaw command. Also for heightfield terrain (erosion, procedural-tell checks, sections, hillshade plans).
 ---
 
 # gaw: Game Asset Workbench
@@ -16,9 +16,18 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | You need to | Command | Details |
 |---|---|---|
 | Use a separate character project and inspect its resolved paths | `project --project DIR --json` | `references/project.md` |
-| See what a candidate changed against stock | `compare A.glb B.glb` | `references/inspect.md` |
+| Find a field by actor or backdrop and identify its stock models | `ffix search`, `ffix field` | `references/ff9.md` |
+| Find a stock FFIX model, its reference sheet and metadata by game ID or GEO key | `ffix model` | `references/ff9.md` |
+| Review a candidate against stock or fail a build on selected changes | `compare A.glb B.glb` | `references/inspect.md` |
+| Check two export folders for changed, missing or unreadable GLBs | `compare-tree` | `references/inspect.md` |
+| Identify models by sight or find the GLB behind a thumbnail | `contact-sheet` | `references/inspect.md` |
+| Inventory a folder of GLBs before choosing which models to inspect | `inventory` | `references/inspect.md` |
+| Inspect animation keys or save a model with one selected clip | `clips` | `references/inspect.md` |
+| Sample a clip into PNG tiles for a 2D animation | `sprite-sheet` | `references/inspect.md` |
+| Load one or more sprite sheets into a Godot AnimatedSprite2D | `sprite-frames` | `references/inspect.md` |
 | Count triangles, dead triangles, unused texels | `report` | `references/inspect.md` |
 | See UV islands, shared texels, what paint touches | `uv --part NAME` | `references/inspect.md` |
+| Find which meshes use a texture or extract the original image for painting | `textures` | `references/inspect.md` |
 | Put new paint into a file, nothing else changes | `swap` | `references/inspect.md` |
 | Read what the user marked in the window | `requests show latest --json` | `references/mark-and-fix.md` |
 | Check an edit left locked places alone | `requests locks latest cand.glb` | `references/mark-and-fix.md` |
@@ -30,12 +39,20 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Paint on rendered pictures, bake to the atlas | `bake` | `references/layout.md` |
 | Score a candidate against stock by eye-like difference | `judge` | `references/judge.md` |
 | Retexture or rebuild hair cards | `hair`, `judge --strands` | `references/hair-strap.md` |
+| Measure stock alpha-cut hair as locks (numbers), then rebuild it as smooth 3D strands in Blender, score it against stock, paint it, and skin it onto the model as a game-ready GLB | `locks MODEL.glb --out-dir D`, then `tools/lockkit` build, score, paint, assemble, review; or cut stock's cards to their alpha outline (`cut_cards.py`, `finish_cards.py`, `grade_cap.py` for the painted crown, current best) | `references/hair-strap.md` (locks section) |
 | Fix a belt strap or thin lines in paint | `strap-*`, `line-repaint`, `boundary-check`, `paint-fix`, `shells` | `references/hair-strap.md` |
+| Paint fine hair strands (traced along stock's paint flow, color kept) into an upscaled hair sheet, stitched across UV seams | `tools/texkit/strand_paint.py` | `references/hair-strap.md` (cut-u, cut-v) |
+| Make 4096 sheets from stock-size paint (local Real-ESRGAN, cutouts padded, alpha kept), then `swap` them in | `tools/texkit/upscale_sheets.py` | `references/ship.md` (texkit section) |
+| View a Lightning Returns capture GLB (one node per draw, texture hash per material) in switchable texture sets, or save it offscreen per set | `lrview MODEL.glb --set stock=DIR --set hd=DIR [--screenshot out_{set}.png]` | `references/lr.md` |
 | Write textures the game loads fast | `ship` | `references/ship.md` |
 | Make an edited mesh load in the game as a custom model (FBX for Memoria) | `fbx cand.glb --out NEW --readback` | `references/fbx.md` |
 | Give a new mesh its skin weights from stock: a bare mesh with no armature (`--adopt-skeleton` copies stock's 27 bones in), or one already on the stock skeleton (new Zidane, remeshed copy, tailless model) | `weights new.glb --from stock.glb --out OUT.glb [--adopt-skeleton] [--radial 0.25 --soften 0 --repair 40]` (a body that is not stock's: also `--polish` on weights from Blender) | `references/weights.md` |
 | Check a skinned model through every clip before export: candy-wrapper twists, volume loss at joints, arm through torso, bad weights | `deform-check cand.glb --ref stock.glb --out-dir NEW` | `references/weights.md` (deform-check section) |
 | Count pinched skin and folded (inside-out) triangles in every clip, stock and candidate side by side, with the worst triangles by mesh and joint; rigkit-based | `deform STOCK.glb CAND.glb [--json] [--render-dir NEW]` | `references/weights.md` (deform section) |
+| Erode a heightfield (droplets, then talus) with a mask that keeps placed features unchanged; get deposition and flow maps | `gaw terrain erode IN.hf.json --out-dir NEW [--mask M]` | `references/terrain.md` |
+| Gate a heightfield for procedural tells (periodic bumps, long straight ridges or gullies, an even beach or shallows band) | `gaw terrain artifacts IN.hf.json --out-dir NEW` | `references/terrain.md` |
+| Check a landform along a line (crown, swale, valley, grade) or draw a hillshade plan with contours and overlays | `gaw terrain section`, `gaw terrain shade` (also `synth`, `convert`) | `references/terrain.md` |
+| Browse and retexture a local Super Mario RPG catalog or operate it from an AI client | `smrpg` | `references/smrpg.md` |
 
 ## Core loops
 

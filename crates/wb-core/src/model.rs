@@ -80,13 +80,29 @@ impl Model {
                 };
                 let pos = get("POSITION")?.ok_or("primitive without POSITION")?;
                 let n = pos.count;
+                if pos.ncomp != 3 {
+                    return Err(format!("{mname} primitive {pi}: POSITION needs VEC3 entries"));
+                }
                 let uv = get("TEXCOORD_0")?;
+                if uv.as_ref().is_some_and(|uv| uv.ncomp != 2 || uv.count != n) {
+                    return Err(format!("{mname} primitive {pi}: TEXCOORD_0 needs {n} VEC2 entries"));
+                }
                 let jn = get("JOINTS_0")?;
                 let wt = get("WEIGHTS_0")?;
+                for (attribute, data) in [("JOINTS_0", &jn), ("WEIGHTS_0", &wt)] {
+                    if data.as_ref().is_some_and(|a| a.count != n || a.ncomp != 4) {
+                        return Err(format!("{mname} primitive {pi}: {attribute} needs {n} VEC4 entries"));
+                    }
+                }
                 let tris = match idx(p, "indices") {
                     Some(a) => {
                         let ia = glb.accessor(a)?;
-                        (0..ia.count / 3).map(|t| [ia.get(3 * t, 0) as u32, ia.get(3 * t + 1, 0) as u32, ia.get(3 * t + 2, 0) as u32]).collect()
+                        if ia.ncomp != 1 || ia.count % 3 != 0 || ia.data.iter().any(|&i| {
+                            !i.is_finite() || i.fract() != 0.0 || i < 0.0 || i >= n as f64
+                        }) {
+                            return Err(format!("{mname} primitive {pi}: invalid triangle indices for {n} vertices"));
+                        }
+                        ia.data.chunks_exact(3).map(|tri| std::array::from_fn(|i| tri[i] as u32)).collect()
                     }
                     None => (0..n as u32 / 3).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect(),
                 };

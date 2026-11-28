@@ -2,7 +2,7 @@
 use crate::doc::Doc;
 use crate::theme;
 use eframe::egui::{self, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use wb_core::render::{self, Camera, Filter};
+use wb_core::{preview::PosedPrimitive, render::{self, Camera, Filter}};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Size {
@@ -59,8 +59,8 @@ pub struct Shown {
 pub struct Draw<'a> {
     pub doc: &'a Doc,
     /// The model both views are framed on (A), so A and B line up pixel for pixel.
-    pub frame: &'a wb_core::Model,
-    pub pose: &'a [Vec<[f32; 3]>],
+    pub frame: &'a Doc,
+    pub pose: &'a [PosedPrimitive],
     pub pose_key: (Option<usize>, u32),
     pub tint: &'a dyn Fn(usize, usize) -> Option<[u8; 3]>,
     pub tint_key: u64,
@@ -92,7 +92,7 @@ impl Viewport {
             Some(px) => {
                 let bh = (px / 0.8).round().max(16.0) as usize;
                 let bw = ((bh as f32) * aspect).round().max(16.0) as usize;
-                let mut c = Camera::fit(d.frame, bw as f32 / bh as f32, 0.8, opts.size == Size::Field);
+                let mut c = d.frame.camera(bw as f32 / bh as f32, opts.size == Size::Field);
                 c.yaw = cam.yaw;
                 c.pitch = cam.pitch;
                 ([bw, bh], c, false)
@@ -108,8 +108,8 @@ impl Viewport {
         };
         let key = Key { cam: rcam, buf, filter: opts.filter, pose: d.pose_key, tint: d.tint_key, doc: d.doc as *const Doc as usize };
         if self.key.as_ref() != Some(&key) || self.tex.is_none() {
-            let o = render::Options { cam: rcam, w: buf[0], h: buf[1], background: theme::VIEW_BG, filter: opts.filter, positions: Some(d.pose) };
-            let f = render::render(&d.doc.model, &d.doc.textures, &o, d.tint);
+            let o = render::Options { cam: rcam, w: buf[0], h: buf[1], background: theme::VIEW_BG, filter: opts.filter, positions: None };
+            let f = render::render_preview(&d.doc.model, &d.doc.textures, &o, d.pose, d.tint);
             let img = egui::ColorImage::from_rgba_unmultiplied(buf, &f.rgba);
             let topt = if smooth_display { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
             match &mut self.tex {
