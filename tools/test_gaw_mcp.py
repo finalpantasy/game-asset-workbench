@@ -1,5 +1,6 @@
 """Exercise MCP stdio and, with GAW_TEST_BIN set, the native tool behind it."""
 
+import hashlib
 import json
 import os
 import runpy
@@ -135,13 +136,67 @@ class McpTest(unittest.TestCase):
             self.assertLess(report["chroma_shift_ab"][0], 0)
             self.assertGreater(report["chroma_shift_ab"][1], 0)
             self.assertEqual(set(answer["artifacts"]), {
-                "matched/scene.png", "matched/mask.png", "matched/scene-patch.json",
+                "matched/scene.png", "matched/mask.png", "matched/scene-patch.json", "matched/purple-drift.png",
             })
+            # The feathered pixel remains below the visible-purple threshold.
+            self.assertEqual(report["purple_drift"]["before_pixels"], 3)
+            self.assertEqual(report["purple_drift"]["after_pixels"], 0)
             for i in (2, 3, 4):
                 self.assertTrue(replies[i]["result"]["isError"], replies[i])
             self.assertFalse((root / "invalid").exists())
             self.assertFalse((root / "outside").exists())
             self.assertEqual([(root / name).read_bytes() for name in inputs], original)
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_scene_patch_limits_local_purple_and_preserves_other_paint(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            stone = [132, 98, 67, 255]
+            purple = [175, 76, 145, 255]
+            green = [50, 132, 60, 255]
+            png(root / "base.png", 6, stone + stone + purple + stone, 4, 1)
+            png(root / "repaint.png", 6, purple + green + purple + purple, 4, 1)
+            png(root / "mask.png", 0, [255, 255, 255, 0], 4, 1)
+            job = dict(source="base.png", patch="repaint.png", mask="mask.png", strength=0)
+            replies = self.exchange(root, [
+                call(1, "gaw_scene_patch", output="raw", **job),
+                call(2, "gaw_scene_patch", output="corrected", purple_strength=1, **job),
+            ], NATIVE)
+            raw = replies[1]["result"]["structuredContent"]["report"]["purple_drift"]
+            corrected = replies[2]["result"]["structuredContent"]["report"]["purple_drift"]
+            self.assertEqual((raw["before_pixels"], raw["after_pixels"]), (1, 1))
+            self.assertEqual(raw["after_bounds"], [0, 0, 1, 1])
+            self.assertEqual((corrected["before_pixels"], corrected["after_pixels"]), (1, 0))
+            self.assertEqual(corrected["locally_corrected_pixels"], 1)
+
+    @unittest.skipUnless(NATIVE and BLENDER, "Set GAW_TEST_BIN and GAW_TEST_BLENDER")
+    def test_character_layer_check_distinguishes_rest_and_animated_crossings(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            scene = root / "fixture.blend"
+            subprocess.run([BLENDER, "-b", "--factory-startup", "--disable-autoexec", "--python-exit-code", "1",
+                            "--python", str(TOOLS / "prop_portability/make_layer_check_fixture.py"), "--", str(scene)],
+                           check=True, capture_output=True, timeout=60)
+            original = hashlib.sha256(scene.read_bytes()).hexdigest()
+            replies = self.exchange(root, [
+                call(1, "gaw_character_layer_check", scene=scene.name, output="review", clip="Fixture bend", samples=3),
+                call(2, "gaw_character_layer_check", scene=scene.name, output="invalid", clip="fixture bend"),
+                call(3, "gaw_character_layer_check", scene=scene.name, output="rest"),
+            ], NATIVE, launch=("--blender", BLENDER), timeout=180)
+            answer = replies[1]["result"]["structuredContent"]
+            report = answer["report"]
+            self.assertEqual(report["source_sha256"], original)
+            self.assertEqual(hashlib.sha256(scene.read_bytes()).hexdigest(), original)
+            self.assertEqual(report["available_clips"], ["Fixture bend"])
+            self.assertEqual([(p["frame"], p["crossings"], p["new_crossings"]) for p in report["poses"]],
+                             [(None, 1, 0), (1.0, 1, 0), (5.0, 2, 1), (9.0, 1, 0)])
+            self.assertEqual(report["overlay_pose"], 2)
+            self.assertEqual({(p["layer"], p["kind"]) for p in report["poses"][2]["findings"]},
+                             {("Face", "existing"), ("Hair", "new")})
+            self.assertEqual(struct.unpack_from(">II", (root / "review/crossings.png").read_bytes(), 16), (844, 416))
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+            self.assertEqual(len(replies[3]["result"]["structuredContent"]["report"]["poses"]), 1)
 
     def exchange(self, root, messages, native=None, launch=(), timeout=30, *, catalog=None):
         argv = [sys.executable, "-B", str(SERVER), "--root", str(root)]
@@ -207,7 +262,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 42)
+            self.assertEqual(self.check_tool_schema(root), 43)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

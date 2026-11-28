@@ -342,6 +342,13 @@ pub fn run(args: &Args) -> Result<(), String> {
     if automatic_scene.is_some() && page != Page::References {
         return Err("--scene-out needs --page references".to_owned());
     }
+    let automatic_layers = match (args.opt("--layer-scene"), args.opt("--layer-out")) {
+        (Some(scene), Some(out)) if page == Page::References && automatic_scene.is_none() => {
+            Some(crate::characterlayers::Job::from_args(scene.into(), out.into(), args)?)
+        }
+        (None, None) => None,
+        _ => return Err("Use --page references --layer-scene FILE --layer-out NEW on a separate launch".into()),
+    };
     let patch_args = (page == Page::ScenePatch).then(|| Args(args.0.clone()));
     let inspect_path = model_input.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
@@ -462,6 +469,9 @@ pub fn run(args: &Args) -> Result<(), String> {
                 app.references.load(&cc.egui_ctx, reference_paths, reference_landmarks, reference_preview);
                 if let Some((inputs, out, blender)) = automatic_scene {
                     app.references.scene.start(&cc.egui_ctx, inputs, out, blender);
+                }
+                if let Some(job) = automatic_layers {
+                    app.references.layers.start(&cc.egui_ctx, job);
                 }
             }
             if let Some(args) = patch_args {
@@ -2619,7 +2629,7 @@ impl App {
         }
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.scene.busy()) || (self.page == Page::ScenePatch && self.scene_patch.busy());
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.busy()) || (self.page == Page::ScenePatch && self.scene_patch.busy());
         if busy {
             self.settled = 0;
         } else {
@@ -2685,7 +2695,7 @@ impl App {
             }
             self.finish_screenshot(ctx, Ok(()));
         } else if self.frames > 6000 && self.review_worker.is_none()
-            && !(self.page == Page::References && self.references.scene.busy())
+            && !(self.page == Page::References && self.references.busy())
             && !(self.page == Page::ScenePatch && self.scene_patch.busy())
 
             && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))

@@ -12,6 +12,7 @@ enum View {
     Patch,
     Mask,
     Result,
+    Purple,
 }
 
 #[cfg(test)]
@@ -54,6 +55,12 @@ struct Layer {
 
 type JobResult = Result<(Arc<Preview>, Option<PathBuf>), String>;
 
+struct ResultView {
+    preview: Arc<Preview>,
+    image: egui::TextureHandle,
+    purple: egui::TextureHandle,
+}
+
 #[derive(Default)]
 pub(super) struct PatchPage {
     layers: [Option<Layer>; 2],
@@ -70,7 +77,7 @@ pub(super) struct PatchPage {
     erase: bool,
     last_point: Option<Pos2>,
     worker: Option<mpsc::Receiver<JobResult>>,
-    result: Option<(Arc<Preview>, egui::TextureHandle)>,
+    result: Option<ResultView>,
     error: Option<String>,
     saved: Option<PathBuf>,
 }
@@ -138,6 +145,9 @@ impl PatchPage {
         let out = args.opt("--patch-out").map(PathBuf::from);
         if out.is_some() || args.flag("--patch-preview") {
             self.start(ctx, out, false)?;
+            if args.flag("--patch-purple-map") {
+                self.view = View::Purple;
+            }
         }
         Ok(())
     }
@@ -146,7 +156,7 @@ impl PatchPage {
         self.result = None;
         self.saved = None;
         self.error = None;
-        if self.view == View::Result {
+        if matches!(self.view, View::Result | View::Purple) {
             self.view = View::Source;
         }
     }
@@ -277,7 +287,7 @@ impl PatchPage {
                 self.result
                     .as_ref()
                     .ok_or("Preview the current patch before exporting")?
-                    .0
+                    .preview
                     .clone(),
             )
         } else {
@@ -319,13 +329,21 @@ impl PatchPage {
                 if self
                     .result
                     .as_ref()
-                    .is_none_or(|(prior, _)| !Arc::ptr_eq(prior, &preview))
+                    .is_none_or(|prior| !Arc::ptr_eq(&prior.preview, &preview))
                 {
-                    let display = texture(ctx, "Scene patch preview", preview.image.to_rgba8());
-                    self.result = Some((preview, display));
+                    let image = texture(ctx, "Scene patch preview", preview.image.to_rgba8());
+                    let map = &preview.purple_map;
+                    let overlay = image::RgbaImage::from_fn(map.width(), map.height(), |x, y| {
+                        let weight = map.get_pixel(x, y)[0];
+                        image::Rgba([255, 153, 65, if weight == 0 { 0 } else { 96 + weight / 2 }])
+                    });
+                    let purple = texture(ctx, "Purple drift overlay", overlay);
+                    self.result = Some(ResultView { preview, image, purple });
                 }
                 self.saved = saved;
-                self.view = View::Result;
+                if self.view != View::Purple {
+                    self.view = View::Result;
+                }
             }
             Err(error) => self.error = Some(error),
         }
@@ -340,7 +358,7 @@ impl PatchPage {
     }
 
     pub(super) fn summary(&self) -> Option<String> {
-        let report = &self.result.as_ref()?.0.report;
+        let report = &self.result.as_ref()?.preview.report;
         Some(format!(
             "scene patch: {} pixels changed, {} protected; export {}",
             report.changed_pixels,
@@ -444,6 +462,13 @@ impl PatchPage {
                     {
                         self.invalidate();
                     }
+                    if ui.add(egui::Slider::new(&mut self.settings.purple_strength, 0.0..=1.0)
+                        .max_decimals(2).text("Purple reduction"))
+                        .on_hover_text("For excess purple compared with the original at the same pixel. Review deliberate color changes in the drift view.")
+                        .changed()
+                    {
+                        self.invalidate();
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         if ui.add_enabled(self.layers.iter().all(Option::is_some), egui::Button::new("Preview patch")).clicked() {
@@ -460,8 +485,8 @@ impl PatchPage {
                     ui.label("Processing scene patch…");
                     ui.spinner();
                 }
-                if let Some((preview, _)) = &self.result {
-                    let report = &preview.report;
+                if let Some(result) = &self.result {
+                    let report = &result.preview.report;
                     ui.separator();
                     ui.label(format!("{} pixels changed", report.changed_pixels));
                     ui.label(format!("{} pixels protected", report.protected_pixels));
@@ -470,6 +495,9 @@ impl PatchPage {
                     if report.settings.defringe != 0 {
                         ui.label(format!("{} edge pixels cleaned", report.edge_pixels_cleaned));
                     }
+                    let drift = &report.purple_drift;
+                    ui.label(format!("Purple drift: {} → {} px", drift.before_pixels, drift.after_pixels))
+                        .on_hover_text("Counts compare the fitted blend before color correction and the finished result with the original.");
                 }
                 if let Some(saved) = &self.saved {
                     ui.label("Exported and verified").on_hover_text(saved.display().to_string());
@@ -518,10 +546,10 @@ impl PatchPage {
             layer.raster.pixels.width() as f32,
             layer.raster.pixels.height() as f32,
         );
-        let id = if self.view == View::Result {
+        let id = if matches!(self.view, View::Result | View::Purple) {
             self.result
                 .as_ref()
-                .map(|(_, texture)| texture.id())
+                .map(|result| result.image.id())
                 .unwrap_or_else(|| layer.texture.id())
         } else {
             layer.texture.id()
@@ -554,6 +582,11 @@ impl PatchPage {
             display.min + Vec2::new(at[0] as f32, at[1] as f32) * scale,
             Vec2::new(mask.width() as f32, mask.height() as f32) * scale,
         );
+        if self.view == View::Purple {
+            if let Some(result) = &self.result {
+                ui.painter().image(result.purple.id(), placement, uv, Color32::WHITE);
+            }
+        }
         if self.view == View::Mask {
             if self.mask_texture.is_none() {
                 let step = mask.width().max(mask.height()).div_ceil(1280);
@@ -636,6 +669,7 @@ impl PatchPage {
                     (View::Patch, "Replacement", self.layers[1].is_some()),
                     (View::Mask, "Mask", self.mask.is_some()),
                     (View::Result, "Result", self.result.is_some()),
+                    (View::Purple, "Purple drift", self.result.is_some()),
                 ] {
                     ui.add_enabled_ui(enabled, |ui| { ui.selectable_value(&mut self.view, view, label); });
                 }
@@ -648,6 +682,9 @@ impl PatchPage {
             ui.separator();
             if self.view == View::Mask {
                 ui.label("Paint the selection inside the replacement outline. White in the mask applies the full patch.");
+            }
+            if self.view == View::Purple {
+                ui.label("Orange marks remaining purple drift from the original.");
             }
             if self.one_to_one {
                 egui::ScrollArea::both().show(ui, |ui| self.canvas(ui, ctx));

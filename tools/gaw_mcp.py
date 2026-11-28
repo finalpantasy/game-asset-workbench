@@ -93,10 +93,10 @@ BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("te
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
 TOOLS = {
-    "gaw_scene_patch": Tool("Fit and defringe a masked PNG replacement, match scene chroma, and verify preserved pixels and alpha.",
+    "gaw_scene_patch": Tool("Fit and defringe a masked PNG replacement, match chroma, and map or reduce local purple drift.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
-        Field("output", "new_dir", "--out-dir"), *options("number", "strength"),
+        Field("output", "new_dir", "--out-dir"), *options("number", "strength", "purple-strength"),
         *options("text", "at", "fit", "source-sample", "patch-sample"),
         *options("int", "defringe"),
     ), report_file="scene-patch.json"),
@@ -185,6 +185,11 @@ TOOLS = {
         *(Field(role, "file", "--" + role, True) for role in ("face", "hair", "armor")),
         *options("text", "face-bone", "hair-bone", "armor-bone"),
     ), report_file="character-scene.json"),
+    "gaw_character_layer_check": Tool("Locate intersections of the body with face, hair and armor at rest and during a Blender action.",
+                                     "gaw", ("character-layer-check",), (
+        Field("scene", "file"), Field("output", "new_dir", "--out-dir"),
+        *options("text", "clip"), *options("int", "samples"),
+    ), report_file="layer-check.json"),
     "gaw_weights": Tool("Transfer skin weights or adopt the reference rig. Writes weighted.glb and weights.json.", "gaw",
                         ("weights",), (
         Field("model", "file"), Field("reference", "file", "--from"), Field("output", "new_dir", "--out"),
@@ -509,6 +514,7 @@ def call(name, arguments, config):
             folder = Path(arguments["references"])
             for filename in ("reference-report.json", "aligned-front.png", "aligned-side.png"):
                 relative_path((folder / filename).as_posix(), "file", config.root)
+        if name in {"gaw_character_scene", "gaw_character_layer_check"}:
             if config.blender != "blender" or shutil.which(config.blender):
                 argv.extend(["--blender", executable(config.blender)])
     elif tool.backend == "blender":

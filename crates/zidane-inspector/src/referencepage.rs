@@ -1,5 +1,7 @@
 #[path = "characterscenepage.rs"]
 mod characterscenepage;
+#[path = "characterlayerpage.rs"]
+mod characterlayerpage;
 
 use crate::charrefs::{self, Anchors, Point, Report, Section, Spec};
 use crate::theme;
@@ -31,6 +33,7 @@ pub(super) struct ReferencePage {
     saved: Option<PathBuf>,
     preview: Option<egui::TextureHandle>,
     pub(super) scene: characterscenepage::SceneDialog,
+    pub(super) layers: characterlayerpage::LayerReview,
 }
 
 impl Default for ReferencePage {
@@ -52,6 +55,7 @@ impl Default for ReferencePage {
             saved: None,
             preview: None,
             scene: Default::default(),
+            layers: Default::default(),
         }
     }
 }
@@ -286,10 +290,13 @@ impl ReferencePage {
     }
 
     pub(super) fn screenshot_error(&self) -> Option<&str> {
-        self.error.as_deref().or_else(|| self.scene.error())
+        self.error.as_deref().or_else(|| self.layers.error()).or_else(|| self.scene.error())
     }
 
     pub(super) fn screenshot_summary(&self) -> Option<String> {
+        if let Some(summary) = self.layers.summary() {
+            return Some(summary);
+        }
         if let Some(summary) = self.scene.summary() {
             return Some(summary);
         }
@@ -305,6 +312,10 @@ impl ReferencePage {
         ))
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.scene.busy() || self.layers.busy()
+    }
+
     pub(super) fn show(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -317,6 +328,9 @@ impl ReferencePage {
                 }
                 if ui.button("Build Blender scene…").clicked() {
                     self.scene.open(self.saved.as_deref());
+                }
+                if ui.button("Review Blender layers…").clicked() {
+                    self.layers.open(self.scene.saved_blend());
                 }
                 let ready = self.images.iter().all(Option::is_some);
                 if ui
@@ -359,6 +373,7 @@ impl ReferencePage {
             });
         });
         self.scene.show(ctx);
+        self.layers.show(ctx);
     }
 
     fn controls(&mut self, ui: &mut egui::Ui) {

@@ -31,6 +31,8 @@ Use `gaw_character_references` with front and side PNGs and a landmark file save
 
 Use `gaw_character_scene` with the exported `references` folder and a rigged `body` GLB. It reopens the saved Blender scene and returns the shared rig, editable collections, and width and depth differences. [Layer and binding options](../skills/gaw/references/character-references.md#assemble-a-blender-scene)
 
+Use `gaw_character_layer_check` with a saved Blender `scene` and a new `output` folder. Start without a clip to inspect the rest pose and list action names. Repeat with an exact `clip` and optional `samples` from 2 to 24. The report includes per-layer counts and world coordinates for sampled crossings. [Layer review workflow](../skills/gaw/references/character-references.md#review-character-layers)
+
 ## Scene Patch
 
 Use `gaw_scene_patch` to review a generated replacement against the original scene. Supply project-relative PNG paths. `at` gives the top-left position, and optional `fit` gives the placed width and height. The grayscale mask can match the source canvas or the placed patch.
@@ -48,7 +50,7 @@ Use `gaw_scene_patch` to review a generated replacement against the original sce
 }
 ```
 
-Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB in the replacement, with an optional radius from 0 to 64 input pixels. The report includes the placed size, cleaned edge pixel count, and chroma adjustment, and verifies source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
+Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB within 0 to 64 input pixels. `purple_strength` reduces local purple drift from 0 to 1 and defaults to 0. The export includes a drift map, before and after counts, and checks for preserved source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
 
 ## Rigging and character export
 

@@ -32,6 +32,7 @@ mod lrview;
 mod terraincmd;
 mod charrefs;
 mod scenepatch;
+mod characterlayers;
 mod characterscene;
 mod smrpg;
 mod ffixcmd;
@@ -74,9 +75,11 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
   gaw view --page references [--front FRONT.png --side SIDE.png --landmarks POINTS.json]
       Mark and measure front and side character reference images. --reference-preview shows the aligned sheet.
       --scene-out NEW runs character-scene with the same input options and shows its result.
+      --layer-scene FILE --layer-out NEW runs character-layer-check and shows its overlay.
   gaw view --page scene-patch [--patch-source SCENE.png --patch-image PATCH.png --mask MASK.png]
       Place and paint a mask for a replacement, or preview loaded inputs with --patch-preview.
       --patch-out NEW exports the preview with the same placement and color options as scene-patch.
+      --patch-purple-map shows the drift overlay after preview.
   gaw project [--json]
       Reports resolved project paths. All commands accept --project DIR (or GAW_PROJECT).
       Optional DIR/gaw-project.json: stock, parts, goldens, game_root; paths are relative to DIR.
@@ -190,8 +193,8 @@ file.glb defaults to the stock export; --parts defaults to the UV kit's parts fo
 const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--c", "--compare-layout", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
-    "--at", "--strength", "--fit", "--defringe", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
-    "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
+    "--at", "--strength", "--fit", "--defringe", "--purple-strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
+    "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--layer-scene", "--layer-out", "--samples", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];
 
@@ -259,7 +262,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ "fbx") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("weights" | "deform-check" | "deform")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("smrpg" | "ffix" | "inventory" | "contact-sheet" | "textures" | "clips" | "sprite-sheet" | "sprite-frames")) => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ ("terrain" | "character-references" | "character-scene" | "scene-patch")) => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("terrain" | "character-references" | "character-scene" | "character-layer-check" | "scene-patch")) => (c.to_owned(), all[1..].to_vec()),
         // A word that is not a file is a mistyped command: say so instead of opening the window.
         Some(c) if !c.starts_with("--") && !Path::new(c).exists() => ("help".to_owned(), vec![]),
         _ => ("view".to_owned(), all.clone()),
@@ -284,6 +287,7 @@ fn main() -> std::process::ExitCode {
         println!("{}", terraincmd::TERRAIN_USAGE);
         println!("{}", charrefs::USAGE);
         println!("{}", scenepatch::USAGE);
+        println!("{}", characterlayers::USAGE);
         println!("{}", characterscene::USAGE);
         println!("{}", smrpg::USAGE);
         println!("{}", ffixcmd::USAGE);
@@ -292,7 +296,7 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     let args = Args(rest);
-    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir", "--scene-out", "--patch-out"] {
+    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir", "--scene-out", "--layer-out", "--patch-out"] {
         if let Some(output) = args.opt(key) {
             if let Err(error) = project::get().ensure_not_game(Path::new(output)) {
                 eprintln!("error: {error}");
@@ -342,6 +346,7 @@ fn main() -> std::process::ExitCode {
         "character-references" => charrefs::run(&args),
         "scene-patch" => scenepatch::run(&args),
         "character-scene" => characterscene::run(&args),
+        "character-layer-check" => characterlayers::run(&args),
         "smrpg" => smrpg::run(&args),
         "ffix" => ffixcmd::run(&args),
         "roundtrip" => roundtrip(&args),
@@ -378,6 +383,7 @@ fn main() -> std::process::ExitCode {
             println!("{}", terraincmd::TERRAIN_USAGE);
             println!("{}", charrefs::USAGE);
             println!("{}", scenepatch::USAGE);
+            println!("{}", characterlayers::USAGE);
             println!("{}", characterscene::USAGE);
             println!("{}", smrpg::USAGE);
             println!("{}", ffixcmd::USAGE);

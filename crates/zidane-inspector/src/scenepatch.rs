@@ -8,11 +8,14 @@ use std::path::{Path, PathBuf};
 use wb_core::hair::{lab, rgb};
 
 mod prepare;
+mod purple;
 
 pub const MAX_DEFRINGE: u32 = 64;
 pub const USAGE: &str = "  gaw scene-patch SCENE.png PATCH.png --mask MASK.png --out-dir NEW [--at X,Y] [--strength 0..1]
       Match patch color and blend it inside a grayscale mask, keeping source alpha and unmasked pixels.
       --fit W,H sets the placed size. --defringe 0..64 cleans partially transparent replacement edges.
+      --purple-strength 0..1 reduces local purple drift against the source. Default 0.
+      purple-drift.png maps remaining drift in placed patch coordinates.
       --source-sample X,Y,W,H and --patch-sample X,Y,W,H pick the same material in each image.
       Use placed-patch-size or scene-size masks. All coordinates are in pixels from the top left.";
 
@@ -66,6 +69,7 @@ pub struct Settings {
     pub patch_sample: Option<Sample>,
     pub fit: Option<[u32; 2]>,
     pub defringe: u32,
+    pub purple_strength: f64,
 }
 
 impl Default for Settings {
@@ -77,6 +81,7 @@ impl Default for Settings {
             patch_sample: None,
             fit: None,
             defringe: 0,
+            purple_strength: 0.0,
         }
     }
 }
@@ -117,6 +122,10 @@ impl Settings {
                 .unwrap_or("0")
                 .parse()
                 .map_err(|_| "Use --defringe 0..64 in replacement pixels")?,
+            purple_strength: option("--purple-strength")?
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| "Use --purple-strength 0..1")?,
         })
     }
 }
@@ -129,6 +138,7 @@ pub struct Report {
     pub patch_size: [u32; 2],
     pub replacement_size: [u32; 2],
     pub edge_pixels_cleaned: u64,
+    pub purple_drift: purple::Drift,
     pub settings: Settings,
     pub source_median_ab: Option<[f64; 2]>,
     pub patch_median_ab: Option<[f64; 2]>,
@@ -142,6 +152,7 @@ pub struct Report {
 pub struct Preview {
     pub image: DynamicImage,
     pub mask: GrayImage,
+    pub purple_map: GrayImage,
     pub report: Report,
 }
 
@@ -253,6 +264,22 @@ fn srgb(c: f64) -> f64 {
     }
 }
 
+fn composite(base: Rgba<u16>, paint: [f64; 3], alpha: f64, sixteen_bit: bool) -> Rgba<u16> {
+    let mut result = base;
+    let levels = if sixteen_bit { 65535.0 } else { 255.0 };
+    for i in 0..3 {
+        let color = if alpha == 1.0 {
+            paint[i]
+        } else {
+            let base = linear(f64::from(base[i]) / 65535.0);
+            srgb(base + alpha * (linear(paint[i]) - base))
+        };
+        let value = (color.clamp(0.0, 1.0) * levels).round() as u16;
+        result[i] = if sixteen_bit { value } else { value * 257 };
+    }
+    result
+}
+
 pub fn render(
     source: &Raster,
     patch: &Raster,
@@ -265,6 +292,9 @@ pub fn render(
     validate_placement(settings.at, (width, height), source.pixels.dimensions())?;
     if !(0.0..=1.0).contains(&settings.strength) {
         return Err("Color match strength must be between 0 and 1".into());
+    }
+    if !(0.0..=1.0).contains(&settings.purple_strength) {
+        return Err("Purple correction strength must be between 0 and 1".into());
     }
     if settings.defringe > MAX_DEFRINGE {
         return Err(format!(
@@ -296,7 +326,8 @@ pub fn render(
     let mut pixels = source.pixels.clone();
     let mut active = 0;
     let mut changed = 0;
-    let levels = if source.sixteen_bit { 65535.0 } else { 255.0 };
+    let mut purple_map = GrayImage::new(width, height);
+    let mut purple_drift = purple::Drift::default();
     for (x, y, weight) in mask.enumerate_pixels() {
         let old = pixels.get_pixel_mut(left + x, top + y);
         let new = prepared.get_pixel(x, y);
@@ -304,29 +335,43 @@ pub fn render(
             continue;
         }
         let alpha = (f64::from(weight[0]) / 255.0) * (f64::from(new[3]) / 65535.0);
-        let paint: [f64; 3] = if shift == [0.0; 2] {
-            std::array::from_fn(|i| f64::from(new[i]) / 65535.0)
+        let raw = std::array::from_fn(|i| f64::from(new[i]) / 65535.0);
+        let paint = if shift == [0.0; 2] {
+            raw
         } else {
             let [l, a, b] = lab_pixel(new);
             rgb([l, a + shift[0], b + shift[1]]).map(|c| c / 255.0)
         };
-        let before = *old;
-        for i in 0..3 {
-            let color = if alpha == 1.0 {
-                paint[i]
-            } else {
-                let base = linear(f64::from(old[i]) / 65535.0);
-                srgb(base + alpha * (linear(paint[i]) - base))
-            };
-            let value = (color.clamp(0.0, 1.0) * levels).round() as u16;
-            old[i] = if source.sixteen_bit {
-                value
-            } else {
-                value * 257
-            };
+        let base = *old;
+        let base_lab = lab_pixel(&base);
+        let before = composite(base, raw, alpha, source.sixteen_bit);
+        let matched = if shift == [0.0; 2] {
+            before
+        } else {
+            composite(base, paint, alpha, source.sixteen_bit)
+        };
+        *old = matched;
+        if settings.purple_strength > 0.0 {
+            let matched_lab = lab_pixel(&matched);
+            if let Some([a, b]) = purple::excess(matched_lab, base_lab) {
+                let gain = settings.purple_strength;
+                let color = rgb([
+                    matched_lab[0],
+                    matched_lab[1] - a * gain,
+                    matched_lab[2] + b * gain,
+                ]);
+                // Scale the additional correction by coverage to keep soft mask edges soft.
+                *old = composite(matched, color.map(|c| c / 255.0), alpha, source.sixteen_bit);
+                purple_drift.locally_corrected_pixels += u64::from(*old != matched);
+            }
         }
+        purple_map.put_pixel(
+            x,
+            y,
+            purple_drift.measure(base_lab, &before, old, left + x, top + y),
+        );
         active += 1;
-        changed += u64::from(*old != before);
+        changed += u64::from(*old != base);
     }
     if active == 0 {
         return Err("The mask selects no visible source and patch pixels".into());
@@ -338,6 +383,7 @@ pub fn render(
         patch_size: [width, height],
         replacement_size: [raw_width, raw_height],
         edge_pixels_cleaned,
+        purple_drift,
         settings,
         source_median_ab: samples.map(|pair| pair[0]),
         patch_median_ab: samples.map(|pair| pair[1]),
@@ -356,6 +402,7 @@ pub fn render(
     Ok(Preview {
         image,
         mask,
+        purple_map,
         report,
     })
 }
@@ -420,6 +467,10 @@ pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String
         .mask
         .save(staged.path().join("mask.png"))
         .map_err(|e| e.to_string())?;
+    preview
+        .purple_map
+        .save(staged.path().join("purple-drift.png"))
+        .map_err(|e| e.to_string())?;
     let mut report = serde_json::to_value(&preview.report).map_err(|e| e.to_string())?;
     report["readback_verified"] = true.into();
     std::fs::write(
@@ -428,7 +479,12 @@ pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String
     )
     .map_err(|e| e.to_string())?;
     std::fs::create_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-    for name in ["scene.png", "mask.png", "scene-patch.json"] {
+    for name in [
+        "scene.png",
+        "mask.png",
+        "purple-drift.png",
+        "scene-patch.json",
+    ] {
         let file = std::fs::File::open(staged.path().join(name)).map_err(|e| e.to_string())?;
         let length = file.metadata().map_err(|e| e.to_string())?.len();
         output::write_new(&out.join(name), file, length)?;
@@ -521,5 +577,32 @@ mod tests {
         let saved = preview.image.as_rgba8().unwrap();
         assert_eq!(saved.get_pixel(0, 0).0, [188, 188, 188, 255]);
         assert_eq!(saved.get_pixel(1, 0).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn local_correction_keeps_existing_purple_new_green_and_protected_pixels() {
+        let rgba = |r, g, b, a| Rgba([r, g, b, a].map(|value: u8| u16::from(value) * 257));
+        let stone = rgba(132, 98, 67, 255);
+        let purple = rgba(175, 76, 145, 255);
+        let green = rgba(50, 132, 60, 255);
+        let mut source = filled(4, 1, stone.0, false);
+        source.pixels.put_pixel(2, 0, purple);
+        source.pixels.get_pixel_mut(0, 0)[3] = 147 * 257;
+        let mut patch = filled(4, 1, purple.0, false);
+        patch.pixels.put_pixel(1, 0, green);
+        let mask = GrayImage::from_raw(4, 1, vec![255, 255, 255, 0]).unwrap();
+        let settings = Settings {
+            strength: 0.0,
+            purple_strength: 1.0,
+            ..Settings::default()
+        };
+        let preview = render(&source, &patch, &mask, settings).unwrap();
+        let result = preview.image.into_rgba16();
+        assert_eq!(result.get_pixel(0, 0)[3], 147 * 257);
+        assert_eq!(result.get_pixel(1, 0), &green);
+        assert_eq!(result.get_pixel(2, 0), &purple);
+        assert_eq!(result.get_pixel(3, 0), &stone);
+        assert_eq!(preview.purple_map.into_raw(), [0, 0, 0, 0]);
+        assert!((lab_pixel(result.get_pixel(0, 0))[0] - lab_pixel(&purple)[0]).abs() < 0.5);
     }
 }
