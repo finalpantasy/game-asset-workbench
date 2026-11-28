@@ -1,10 +1,10 @@
 # Scene Patch
 
-Open **Scene Patch** to put a replacement PNG into a background or canvas. Load the source and replacement, set the replacement's top-left X and Y, then import a grayscale mask or paint one in **Mask**. White applies the patch, gray blends it, and black holds the source. **Before**, **Replacement**, and **Result** show the three stages. Switch between light and dark mattes to inspect transparent edges.
+In **Scene Patch**, load the source and replacement PNGs, set the patch's top-left X and Y, and import a grayscale mask or paint one in **Mask**. White applies the patch, gray blends it, and black holds the source. Compare **Before**, **Replacement**, and **Result**, and switch mattes to inspect transparent edges.
 
-Preview with the default strength of 1 to match the patch's median CIE Lab chroma to the source. Automatic matching samples opaque pixels where the mask has at least half coverage. Use **Choose color samples** to set matching material rectangles when the repaint changes the object or lighting. Enter X, Y, width, and height in the coordinates of each image. A strength of 0 applies the patch's original color. Color matching uses sRGB and retains the patch's lightness where the corrected color fits the gamut.
+Strength runs from the patch's original color at 0 to a median CIE Lab chroma match at 1, sampled from opaque pixels where the mask has at least half coverage. For a new object or different lighting, set matching material rectangles with **Choose color samples** using X, Y, width, and height in each image. The sRGB calculation preserves lightness where the corrected color fits the gamut.
 
-Export to a new folder. It contains `scene.png`, the editable patch-size `mask.png`, and `scene-patch.json` with placement, color settings, and the readback result. The export retains the source's 8-bit or 16-bit precision, alpha, ICC profile when present, and unmasked pixel values. The source and replacement stay available as inputs for another pass.
+Export to a new folder for the verified `scene.png`, the editable patch-size `mask.png`, and `scene-patch.json` with settings and readback results for bit depth, alpha, ICC profile, and unmasked pixels.
 
 ```sh
 gaw scene-patch scene.png replacement.png --at 160,84 --mask selection.png --out-dir review-01
