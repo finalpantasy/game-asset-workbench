@@ -34,6 +34,7 @@ mod charrefs;
 mod scenepatch;
 mod texturepaint;
 mod sculptrecipe;
+mod sculptmotion;
 mod characterlayers;
 mod characterscene;
 mod smrpg;
@@ -205,6 +206,7 @@ const VALUE_OPTS: &[&str] = &[
     "--at", "--strength", "--fit", "--defringe", "--purple-strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
     "--paint-source", "--paint-mask", "--paint-strokes", "--paint-out",
     "--uv-mask-model", "--uv-mask-out",
+    "--review-clip", "--review-samples",
     "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--layer-scene", "--layer-out", "--samples", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];

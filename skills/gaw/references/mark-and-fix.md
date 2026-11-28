@@ -79,3 +79,15 @@ Brush coordinates use bind-pose model units. `meshes` uses GAW's zero-based prim
 Desktop exports use a `vertices` step. Each change carries an anchor `[mesh, vertex]` with an exact expected `from` and destination `to` for that weld group. Replay verifies the starting position before moving it.
 
 Call `gaw_sculpt` over MCP to run the same replay. In a Mark & Fix script, use `load-sculpt PATH` and `save-sculpt PATH` to exchange recipes with the desktop.
+
+### Review an edit in motion
+
+After editing the shape, choose a clip in **Shape recipe** and select **Review motion**. **Show** opens the peak sample in the viewport. The same review runs in a Mark & Fix script with `review-sculpt CLIP`.
+
+```powershell
+gaw sculpt model.glb sculpt.json --out-dir shape-review --review-clip "Run" --review-samples 24
+```
+
+Use `review_clip` and optional `review_samples` with `gaw_sculpt`. By default the tool samples 12 evenly spaced times, ending before the clip loops back to its first frame. It compares the same edited edge at the same time, using each version's own rest length.
+
+`shape-report.json` records stretch or pinch ratios, the largest relative increase, and the edge and time where it occurred. An edge is counted as worsened when its strain factor increases by at least 25% in any sample. Newly collapsed edges are counted too. Review covers the sampled edge lengths. Triangle intersections and changes between sample times need separate checks.
