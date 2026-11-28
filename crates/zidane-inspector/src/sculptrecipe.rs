@@ -7,8 +7,9 @@ use wb_core::edit::{self, Sculpt, Topo};
 use wb_core::geom::{cross, dist, dot, len, sub, V3};
 use wb_core::{glb::Glb, Model};
 
-pub const USAGE: &str = "  gaw sculpt MODEL.glb RECIPE.json --out-dir NEW
-      Replays localized bind-pose brushes or saved welded vertex edits. Exports an edited GLB and a report.";
+pub const USAGE: &str = "  gaw sculpt MODEL.glb RECIPE.json --out-dir NEW [--review-clip NAME [--review-samples 2..120]]
+      Replays localized bind-pose brushes or saved welded vertex edits. Exports an edited GLB and a report.
+      Review a named clip to compare matching edited edges at the same sample times.";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_GROUP_VISITS: usize = 40_000_000;
 
@@ -357,6 +358,8 @@ struct Report<'a> {
     non_shape_data_verified: bool,
     #[serde(flatten)]
     shape: &'a ShapeStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    motion: Option<crate::sculptmotion::Motion>,
 }
 
 pub fn run(args: &Args) -> Result<(), String> {
@@ -369,7 +372,11 @@ pub fn run(args: &Args) -> Result<(), String> {
         .opt("--out-dir")
         .filter(|out| !out.starts_with("--"))
         .ok_or(USAGE)?;
-    if args.0.len() != 4 {
+    let review = args.flag("--review-clip");
+    let review_samples = args.flag("--review-samples");
+    if args.0.len() != 4 + 2 * (usize::from(review) + usize::from(review_samples))
+        || (review_samples && !review)
+    {
         return Err(USAGE.into());
     }
     let out = project::get().ensure_not_game(Path::new(out))?;
@@ -384,11 +391,27 @@ pub fn run(args: &Args) -> Result<(), String> {
     let stats = ShapeStats::measure(&topo, &topo.rest, &positions);
     let edited = edit::write_positions(&model, &topo, &positions)?;
     verify_non_shape(&model.glb, &edited)?;
+    let motion = if review {
+        let clip = args
+            .opt("--review-clip")
+            .filter(|s| !s.starts_with("--"))
+            .ok_or("--review-clip needs a clip name")?;
+        let samples = crate::sculptmotion::sample_count(args.opt("--review-samples"))?;
+        Some(crate::sculptmotion::analyze(
+            &model,
+            &Model::from_bytes(&edited)?,
+            clip,
+            samples,
+        )?)
+    } else {
+        None
+    };
     let report = Report {
         schema_version: 1,
         steps: recipe.steps.len(),
         non_shape_data_verified: true,
         shape: &stats,
+        motion,
     };
     let bytes = [
         ("edited.glb", edited),

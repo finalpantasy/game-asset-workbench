@@ -158,6 +158,7 @@ enum Work {
     Progress(String),
     Checks(CheckResult),
     Shape { doc_key: usize, before: Vec<V3>, limit: Vec<f32>, result: Result<(Vec<V3>, crate::sculptrecipe::ShapeStats), String> },
+    ShapeMotion { doc_key: usize, version: u64, result: Result<crate::sculptmotion::Motion, String> },
 }
 
 struct ViewBuf {
@@ -176,6 +177,8 @@ pub struct Mark {
     extra: Vec<Option<(usize, usize, Vec<u8>)>>,
     loops: Vec<EdgeLoop>,
     gpos: Vec<V3>,
+    motion_clip: usize,
+    shape_motion: Option<(u64, crate::sculptmotion::Motion)>,
     /// Painted copies of the sheets (all of them once anything is painted).
     textures: Vec<Option<Texture>>,
     painted: bool,
@@ -254,6 +257,8 @@ impl Mark {
             extra: vec![],
             loops: vec![],
             gpos: vec![],
+            motion_clip: 0,
+            shape_motion: None,
             textures: vec![],
             painted: false,
             parts: None,
@@ -312,6 +317,8 @@ impl Mark {
 
     fn reset(&mut self, d: &Arc<Doc>) {
         self.doc_key = Arc::as_ptr(d) as usize;
+        self.motion_clip = 0;
+        self.shape_motion = None;
         self.topo = None;
         let (tx, rx) = channel();
         let dd = d.clone();
@@ -671,8 +678,8 @@ impl App {
             ui.add_space(6.0);
         }
         theme::card(ui, "Shape recipe", |ui| {
+            let ready = m.busy.is_none() && m.drag.is_none();
             ui.horizontal_wrapped(|ui| {
-                let ready = m.busy.is_none() && m.drag.is_none();
                 if ui.add_enabled(topo.is_some() && ready, egui::Button::new("Load recipe…")).clicked() {
                     if let Some(path) = rfd::FileDialog::new().add_filter("Sculpt recipe", &["json"]).pick_file() {
                         m.load_sculpt(ctx, path);
@@ -686,6 +693,37 @@ impl App {
                     }
                 }
             });
+            if moved != 0 && !d.model.clips.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    egui::ComboBox::from_id_salt("sculpt-review-clip")
+                        .selected_text(&d.model.clips[m.motion_clip]).width(120.0).show_ui(ui, |ui| {
+                            for (i, name) in d.model.clips.iter().enumerate() {
+                                ui.selectable_value(&mut m.motion_clip, i, name);
+                            }
+                        });
+                    if ui.add_enabled(ready, egui::Button::new("Review motion")).clicked() {
+                        m.review_sculpt(ctx, d, d.model.clips[m.motion_clip].clone());
+                    }
+                });
+            }
+            if let Some((version, motion)) = &m.shape_motion {
+                if *version == m.pos_ver {
+                    ui.label(format!("{} · {} sampled · {} worsened", motion.clip, motion.samples, motion.worsened_edges));
+                    if motion.newly_collapsed_edges > 0 {
+                        ui.colored_label(theme::RED, format!("{} newly collapsed edges", motion.newly_collapsed_edges));
+                    }
+                    if let Some(peak) = &motion.peak {
+                        ui.label(format!("Peak {:.2}× · mesh {} / triangle {}", peak.factor, peak.mesh, peak.triangle));
+                        if ui.small_button(format!("Show {:.2}s", peak.time)).clicked() {
+                            m.clip = Some(motion.clip.clone());
+                            m.time = peak.time;
+                            m.tool = Tool::Turn;
+                        }
+                    } else {
+                        ui.label("No edited edges were measurable in this clip.");
+                    }
+                }
+            }
         });
         ui.add_space(8.0);
         theme::card(ui, "Brush", |ui| {
@@ -2074,6 +2112,29 @@ impl Mark {
         while let Ok(w) = rx.try_recv() {
             match w {
                 Work::Progress(s) => self.busy = Some(s),
+                Work::ShapeMotion { doc_key, version, result } => {
+                    self.busy = None;
+                    done = true;
+                    if doc_key != self.doc_key || version != self.pos_ver {
+                        continue;
+                    }
+                    match result {
+                        Ok(motion) => {
+                            if self.scripted {
+                                if let Ok(json) = serde_json::to_string(&motion) {
+                                    println!("sculpt motion {json}");
+                                }
+                            }
+                            self.shape_motion = Some((version, motion));
+                        }
+                        Err(error) => {
+                            if self.scripted {
+                                println!("sculpt motion error: {error}");
+                            }
+                            self.say(error, false);
+                        }
+                    }
+                }
                 Work::Shape { doc_key, before, limit, result } => {
                     self.busy = None;
                     done = true;
@@ -2182,6 +2243,29 @@ impl Mark {
                     (positions, shape)
                 });
             let _ = tx.send(Work::Shape { doc_key, before, limit, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn review_sculpt(&mut self, ctx: &egui::Context, doc: &Arc<Doc>, clip: String) {
+        let Some(topo) = self.topo.clone() else { return };
+        if self.busy.is_some() || self.drag.is_some() || self.gpos == topo.rest {
+            return;
+        }
+        let doc = Arc::clone(doc);
+        let positions = self.gpos.clone();
+        let doc_key = self.doc_key;
+        let version = self.pos_ver;
+        let (tx, rx) = channel();
+        self.work_rx = Some(rx);
+        self.busy = Some("Reviewing sculpt motion".into());
+        self.shape_motion = None;
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = edit::write_positions(&doc.model, &topo, &positions)
+                .and_then(|bytes| wb_core::Model::from_bytes(&bytes))
+                .and_then(|edited| crate::sculptmotion::analyze(&doc.model, &edited, &clip, crate::sculptmotion::DEFAULT_SAMPLES));
+            let _ = tx.send(Work::ShapeMotion { doc_key, version, result });
             ctx.request_repaint();
         });
     }
@@ -2491,6 +2575,7 @@ impl Mark {
             "save-glb" => self.save_glb(ctx, d, PathBuf::from(rest)),
             "load-sculpt" => self.load_sculpt(ctx, PathBuf::from(rest)),
             "save-sculpt" => self.save_sculpt(topo, std::path::Path::new(&rest)),
+            "review-sculpt" => self.review_sculpt(ctx, d, rest),
             "print" => {
                 let (n, mx) = edit::moved(topo, &self.gpos);
                 println!(

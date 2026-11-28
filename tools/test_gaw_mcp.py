@@ -136,6 +136,29 @@ def uv_mask_fixture(root, width=8, height=4):
     )
 
 
+def sculpt_motion_fixture(root):
+    stock = skinned_fixture(runpy.run_path(str(FIXTURE))["model_bytes"]())
+    size = struct.unpack_from("<I", stock, 12)[0]
+    doc = json.loads(stock[20:20 + size])
+    binary = bytearray(stock[28 + size:])
+    animation = doc["animations"][0]
+    animation["channels"][0]["target"]["path"] = "scale"
+    samples = doc["accessors"][animation["samplers"][0]["output"]]
+    view = doc["bufferViews"][samples["bufferView"]]
+    struct.pack_into("<6f", binary, view["byteOffset"], 1, 1, 1, 3, 1, 1)
+    meta = json.dumps(doc, separators=(",", ":")).encode()
+    meta += b" " * (-len(meta) % 4)
+    (root / "stock.glb").write_bytes(
+        struct.pack("<4sIIII", b"glTF", 2, 28 + len(meta) + len(binary), len(meta), 0x4E4F534A)
+        + meta + struct.pack("<II", len(binary), 0x004E4942) + binary
+    )
+    recipe = {"schema_version": 1, "steps": [{
+        "kind": "brush", "center": [-1, -1, 1], "radius": 0.3,
+        "brush": {"mode": "grab", "offset": [-0.9, 0, 0]},
+    }]}
+    (root / "sculpt.json").write_text(json.dumps(recipe), encoding="utf-8")
+
+
 class McpTest(unittest.TestCase):
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_sculpt_replays_a_local_welded_edit_and_preserves_skin_and_clips(self):
@@ -162,7 +185,7 @@ class McpTest(unittest.TestCase):
             ]}]}
             (root / "stale.json").write_text(json.dumps(stale), encoding="utf-8")
             replies = self.exchange(root, [
-                call(1, "gaw_sculpt", model="stock.glb", recipe="edit.json", output="edit"),
+                call(1, "gaw_sculpt", model="stock.glb", recipe="edit.json", output="edit", review_clip="Fixture move"),
                 call(2, "gaw_sculpt", model="stock.glb", recipe="edit/sculpt.json", output="replay"),
                 call(3, "gaw_sculpt", model="stock.glb", recipe="stale.json", output="stale"),
                 call(4, "gaw_clips", model="edit/edited.glb", clip="Fixture move"),
@@ -173,6 +196,7 @@ class McpTest(unittest.TestCase):
             self.assertEqual(report["moved_vertices"], 3)
             self.assertTrue(report["non_shape_data_verified"])
             self.assertEqual(report["collapsed_triangles"], 0)
+            self.assertEqual(report["motion"]["worsened_edges"], 0)
             self.assertEqual((root / "edit/edited.glb").read_bytes(), (root / "replay/edited.glb").read_bytes())
             self.assertEqual((root / "stock.glb").read_bytes(), stock)
             self.assertTrue(replies[3]["result"]["isError"])
@@ -180,6 +204,25 @@ class McpTest(unittest.TestCase):
             self.assertFalse(replies[4]["result"].get("isError"), replies[4])
             self.assertTrue(replies[5]["result"]["isError"], replies[5])
             self.assertFalse((root / "locked").exists())
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_sculpt_motion_review_finds_extra_strain_on_the_same_edge(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            sculpt_motion_fixture(root)
+            common = dict(model="stock.glb", recipe="sculpt.json", review_samples=4)
+            replies = self.exchange(root, [
+                call(1, "gaw_sculpt", output="review", review_clip="Fixture move", **common),
+                call(2, "gaw_sculpt", output="invalid", review_clip="Missing", **common),
+            ], NATIVE)
+            motion = replies[1]["result"]["structuredContent"]["report"]["motion"]
+            self.assertEqual(motion["samples"], 4)
+            self.assertGreater(motion["worsened_edges"], 0)
+            self.assertGreater(motion["peak"]["factor"], 1.25)
+            self.assertAlmostEqual(motion["peak"]["time"], 0.75)
+            self.assertEqual(motion["peak"]["mesh"], 0)
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_texture_uv_mask_locks_shared_and_filtered_texels(self):
