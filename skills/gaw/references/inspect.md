@@ -4,6 +4,32 @@ Commands: `compare`, `report`, `uv`, `swap`, `roundtrip`, `render`, and the wind
 
 A scripted `gaw view --screenshot` exits with an error if the model fails to load, capture times out, the window closes early, or the image cannot be saved. Check the exit code before using the capture.
 
+## Fit head landmarks in Blender
+
+`tools/face_fit.py` adds named Empty controls to a head mesh. It fits the existing surface around those controls and stores the displacement in the relative shape key **GAW Face Fit**. Set the key to zero to see the starting shape, or use its slider to compare intermediate fits. Fit in the rest pose with other shape keys set to zero so the visible face matches the reported coordinates.
+
+Paint a vertex group on the head mesh. Give every movable landmark full weight, taper the mask at its edge, and leave separate surfaces such as teeth and hair outside the mask so they remain fixed when the face moves. Use vertex indices before modifiers. If the basis mesh changes, set up the controls again. An example `face.json` for nose and lip vertices at 122 and 455 follows.
+
+```json
+{
+  "vertex_group": "Face",
+  "radius": 0.12,
+  "landmarks": {"nose": 122, "lip_corner": 455},
+  "pins": {"neck": 889}
+}
+```
+
+Run these commands from the repository root with Blender on PATH. Change `Head` to the object name and choose new output filenames.
+
+```sh
+blender -b --disable-autoexec --python-exit-code 1 --python tools/face_fit.py -- setup Source.blend Controls.blend --object Head --config face.json
+blender -b --disable-autoexec --python-exit-code 1 --python tools/face_fit.py -- fit Edited.blend Fitted.blend --object Head
+```
+
+Move the Empty objects in `Controls.blend`. Save as `Edited.blend`. For a preview in Blender, open `tools/face_fit.py` in the Text Editor and choose **Run Script**, then select the mesh or one of its controls and run **Update Face Fit** from the Object menu or F3 search. Rerun it after a move. For a scripted edit, add `--targets positions.json` to set mesh-local coordinates such as `{"nose":[0,0.043,0.21]}`.
+
+A larger support radius blends a move across more of the editable region. Named pins stay fixed, as do vertices outside the mask. The command gives the requested and measured positions in the shape key. Capture front, profile, and three-quarter clay views to catch changes between landmarks, especially around the eyelids and mouth. Check deformation and game export separately.
+
 ## compare: what did the candidate change?
 
 `gaw compare stock.glb cand.glb` prints per texture (changed pixels, bounding box, top parts, untouched parts), per mesh, skeleton and clips. Add `--json` to parse it.
