@@ -33,11 +33,6 @@ jobs:
       - name: Verify native tests and paint commands
         run: cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage
 
-      - name: Verify MCP stdio
-        env:
-          GAW_TEST_BIN: ${{ github.workspace }}/target/release/gaw.exe
-        run: python tools/test_gaw_mcp.py
-
       - name: Package
         id: package
         env:
@@ -49,16 +44,23 @@ jobs:
           python - "out/$name" <<'PY'
           import sys, zipfile
           from pathlib import Path
-          helpers = (
+          native_helpers = (
               "uv_relayout.py", "face_fit.py", "character_scene.py", "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
           )
-          docs = (Path("docs/audio-review.md"), Path("docs/mcp.md"), *Path("docs/screenshots").glob("*.png"))
+          helpers = [Path("tools") / name for name in native_helpers]
+          for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit"):
+              helpers.extend(
+                  path for path in sorted((Path("tools") / folder).iterdir())
+                  if path.suffix in {".py", ".ps1", ".md"} and not path.name.startswith("test_")
+              )
+          docs = (Path("docs/audio-review.md"), Path("docs/mcp.md"), Path("docs/ffix-fixtures.example.json"),
+                  *Path("docs/screenshots").glob("*.png"))
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for src, arc in (('target/release/gaw.exe', 'gaw.exe'),
                                ('target/release/zidane-inspector.exe', 'zidane-inspector.exe'),
                                ('README.md', 'README.md'), ('LICENSE', 'LICENSE')):
                   z.write(src, arc)
-              for path in [*docs, *(Path("tools") / helper for helper in helpers)]:
+              for path in [*docs, *helpers]:
                   z.write(path, path.as_posix())
               for path in sorted(Path("skills/gaw").rglob("*")):
                   if path.is_file() and "local" not in path.parts:
@@ -67,6 +69,16 @@ jobs:
           (cd out && sha256sum "$name" > SHA256SUMS.txt)
           echo "zip=out/$name" >> "$GITHUB_OUTPUT"
           echo "sums=out/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the packaged tools
+        env:
+          ZIP: ${{ steps.package.outputs.zip }}
+        run: |
+          bundle=$(cygpath -m "$(mktemp -d)")
+          python -m zipfile -e "$ZIP" "$bundle"
+          GAW_TEST_BIN="$bundle/gaw.exe" GAW_TEST_SERVER="$bundle/tools/gaw_mcp.py" python tools/test_gaw_mcp.py
+          python "$bundle/tools/prop_portability/make_fixture.py" "$bundle/crate-fixture"
+          pwsh -NoProfile -File "$bundle/tools/prop_portability/Verify-Prop.ps1" -Gaw "$bundle/gaw.exe" -Fixture "$bundle/crate-fixture"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

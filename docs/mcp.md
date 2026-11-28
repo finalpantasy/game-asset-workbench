@@ -8,7 +8,7 @@ python tools/gaw_mcp.py --root path/to/project --gaw path/to/gaw.exe
 
 Use absolute launch paths in an MCP client. For example, Codex can register the server with `codex mcp add gaw -- python /path/to/GAW/tools/gaw_mcp.py --root /path/to/project --gaw /path/to/GAW/gaw.exe`.
 
-Use project-relative paths. After painting a copy of a Mark & Fix sheet, call `gaw_texture_mask_check` with the before and after PNGs and the exported mask.
+Use project-relative paths. Sprite sheet PNGs referenced by a SpriteFrames manifest must also be within the project. After painting a copy of a Mark & Fix sheet, call `gaw_texture_mask_check` with the before and after PNGs and the exported mask.
 
 ```json
 {

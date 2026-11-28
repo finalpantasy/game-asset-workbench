@@ -136,7 +136,7 @@ TOOLS = {
         Field("size", "int", "--size", True),
     )),
     "gaw_sprite_frames": Tool("Build a Godot SpriteFrames resource from a sprite-sheet manifest.", "gaw",
-                               ("sprite-frames", "--json"), (
+                               ("sprite-frames", "--json", "--project-only"), (
         Field("manifest", "file"), Field("output", "new_file", "--out"),
     )),
     "gaw_render": Tool("Save a still image of a GLB without opening the viewer.", "gaw", ("render",), (
@@ -410,7 +410,7 @@ def argv_values(tool, args, root):
             if type(value) is not int or value < 0:
                 raise ValueError(f"{item.name} must be a nonnegative integer")
         elif item.kind == "number":
-            if type(value) not in (int, float) or not math.isfinite(value):
+            if type(value) not in (int, float) or not -sys.float_info.max <= value <= sys.float_info.max:
                 raise ValueError(f"{item.name} must be a finite number")
         elif not isinstance(value, str) or not value or value.startswith("--") or (not item.flag and value.startswith("-")):
             raise ValueError(f"{item.name} must be text")
@@ -546,11 +546,11 @@ def call(name, arguments, config):
                                for path in sorted(output.rglob("*")) if path.is_file()]
     elif name == "gaw_terrain_convert" and output.suffix.lower() != ".png":
         result["outputs"]["samples"] = str(height_paths(output)[1])
-    return {"content": [{"type": "text", "text": json.dumps(result)}], "structuredContent": result}
+    return {"content": [{"type": "text", "text": json.dumps(result, allow_nan=False)}],
+            "structuredContent": result}
 
 
-def reply(request, config):
-    method, params = request.get("method"), request.get("params", {})
+def reply(method, params, config):
     if method == "initialize":
         version = params.get("protocolVersion")
         return {"protocolVersion": version if version in VERSIONS else "2025-11-25",
@@ -567,24 +567,48 @@ def reply(request, config):
     raise LookupError("Method not found")
 
 
+def parse_number(token):
+    number = float(token)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
+
+
+def rpc_error(code, message, ident=None):
+    return {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": message}}
+
+
+def handle_line(line, config):
+    try:
+        request = json.loads(line.decode("utf-8"), parse_float=parse_number, parse_constant=parse_number)
+    except (ValueError, RecursionError):
+        return rpc_error(-32700, "Parse error")
+    if (not isinstance(request, dict) or request.get("jsonrpc") != "2.0"
+            or not isinstance(request.get("method"), str)):
+        return rpc_error(-32600, "Invalid request")
+    if "id" not in request:
+        return None
+    ident = request["id"]
+    if type(ident) not in (str, int):
+        return rpc_error(-32600, "Invalid request")
+    method, params = request["method"], request.get("params", {})
+    if not isinstance(params, dict):
+        return rpc_error(-32602, "Params must be an object", ident)
+    if method == "initialize" and "protocolVersion" in params and not isinstance(params["protocolVersion"], str):
+        return rpc_error(-32602, "protocolVersion must be a string", ident)
+    try:
+        result = reply(method, params, config)
+    except LookupError:
+        return rpc_error(-32601, "Method not found", ident)
+    return {"jsonrpc": "2.0", "id": ident, "result": result}
+
+
 def serve(config):
-    for line in sys.stdin:
-        ident = None
-        try:
-            request = json.loads(line)
-            if not isinstance(request, dict):
-                raise TypeError("Expected an object")
-            if "id" not in request:
-                continue
-            ident = request["id"]
-            response = {"result": reply(request, config)}
-        except (json.JSONDecodeError, OverflowError):
-            response = {"error": {"code": -32700, "message": "Parse error"}}
-        except (TypeError, AttributeError):
-            response = {"error": {"code": -32600, "message": "Invalid request"}}
-        except LookupError:
-            response = {"error": {"code": -32601, "message": "Method not found"}}
-        print(json.dumps({"jsonrpc": "2.0", "id": ident, **response}), flush=True)
+    for line in sys.stdin.buffer:
+        if line.strip():
+            response = handle_line(line, config)
+            if response is not None:
+                print(json.dumps(response, allow_nan=False), flush=True)
 
 
 def main():
@@ -607,7 +631,6 @@ def main():
     for parent in (args.root, *args.root.parents):
         if ((parent / "FF9.exe").is_file() or (parent / "x64/FF9.exe").is_file()) and not args.root.is_relative_to(parent / "Modding"):
             parser.error("Choose a project under Modding or outside the installed game")
-    sys.stdin.reconfigure(encoding="utf-8")
     serve(args)
 
 

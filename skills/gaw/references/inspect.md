@@ -141,6 +141,8 @@ Play the tiles from left to right, top to bottom, holding each for `frame_durati
 
 From your project's art folder, save the sheet and its frame data with `gaw sprite-sheet hero.glb --clip walk --out walk.png --json > walk.json`. Run `gaw sprite-frames walk.json --out hero.tres`, then assign `hero.tres` to the **Sprite Frames** property of an **AnimatedSprite2D** and select **walk**.
 
+For MCP calls, keep the manifest and its referenced PNG inside the selected project folder.
+
 Pass several manifests to include several named animations in the same resource. Each name must be unique. GAW resolves each recorded PNG path relative to its manifest and tries the filename beside the manifest if the recorded path is missing. Keep the PNGs and the resource together in the Godot project when moving or sharing it.
 
 ## report, uv

@@ -71,7 +71,9 @@ impl Browser {
                 self.preview=Some(preview);
                 self.screen=None;
                 self.fingerprints=None;
-                if !is_same { self.image=0; }
+                if !is_same || matches!(&self.preview, Some(Preview::Model { mesh, .. }) if self.image >= mesh.images.len()) {
+                    self.image=0;
+                }
                 self.refresh_sheet(ctx);
             }
             Err(err)=>self.message(err,true),
@@ -85,10 +87,20 @@ impl Browser {
 
     fn refresh_sheet(&mut self, ctx: &egui::Context) {
         self.sheet=None;
-        let result=self.catalog.get(&self.asset).and_then(|asset| {
-            let (bytes,_)=self.catalog.paint_selection(asset,&self.variant,self.image)?;
-            decode_png(&bytes)
-        });
+        let result = match &self.preview {
+            Some(Preview::Model { mesh, .. }) => {
+                let Some(image) = mesh.images.get(self.image) else {
+                    self.message("No embedded textures".into(), false);
+                    return;
+                };
+                decode_png(&image.bytes)
+            }
+            Some(Preview::Texture) => self.catalog.get(&self.asset).and_then(|asset| {
+                let (bytes, _) = self.catalog.paint_selection(asset, &self.variant, 0)?;
+                decode_png(&bytes)
+            }),
+            None => return,
+        };
         match result {
             Ok(png)=>{
                 let (w,h)=png.dimensions();
@@ -180,7 +192,12 @@ impl Browser {
             }
         }
         if let Some(result)=&self.result {
-            if let Ok(message)=result.try_recv() {
+            let message = match result.try_recv() {
+                Ok(message) => Some(message),
+                Err(mpsc::TryRecvError::Disconnected) => Some(Err("Texture job stopped before reporting a result".into())),
+                Err(mpsc::TryRecvError::Empty) => None,
+            };
+            if let Some(message) = message {
                 self.result=None;
                 match message {
                     Ok(value)=>{
@@ -244,16 +261,18 @@ impl eframe::App for Browser {
             ui.heading("Texture");
             let mut selected=self.image;
             if let Some(Preview::Model { mesh, .. })=&self.preview {
-                egui::ComboBox::from_id_salt("model-image").selected_text(mesh.images.get(selected).map_or("Choose image",|x|&x.name)).show_ui(ui,|ui| {
-                    for (index,img) in mesh.images.iter().enumerate() { ui.selectable_value(&mut selected,index,&img.name); }
-                });
+                if let Some(image) = mesh.images.get(selected) {
+                    egui::ComboBox::from_id_salt("model-image").selected_text(&image.name).show_ui(ui,|ui| {
+                        for (index,img) in mesh.images.iter().enumerate() { ui.selectable_value(&mut selected,index,&img.name); }
+                    });
+                }
             }
             if selected!=self.image { self.image=selected; self.refresh_sheet(ctx); }
             if matches!(self.preview,Some(Preview::Model {..})) { self.image_preview(ui); }
             ui.separator();
             ui.label("New variant name");
             ui.text_edit_singleline(&mut self.name);
-            let available=self.result.is_none();
+            let available=self.result.is_none() && self.sheet.is_some();
             ui.add_enabled_ui(available,|ui|{
                 if ui.button("Replace from PNG…").clicked() {
                     if let Some(path)=rfd::FileDialog::new().add_filter("PNG",&["png"]).pick_file() {

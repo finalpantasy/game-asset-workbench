@@ -1,4 +1,4 @@
-use super::{decode_png, encode_png, short_id, snapshot, string, Catalog};
+use super::{decode_png, encode_png, short_id, snapshot, string, Catalog, Model};
 use image::imageops::FilterType;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
@@ -51,6 +51,40 @@ fn tools() -> Value {
     ]})
 }
 
+fn validate_arguments(schema: &Value, args: &Value) -> Result<(), String> {
+    let args = args.as_object().ok_or("arguments must be an object")?;
+    let properties = &schema["properties"];
+    for (name, value) in args {
+        let field = properties.get(name).ok_or_else(|| format!("Unknown argument: {name}"))?;
+        let valid_type = match field["type"].as_str() {
+            Some("string") => value.is_string(),
+            Some("integer") => value.as_u64().is_some(),
+            Some("number") => value.is_number(),
+            Some("boolean") => value.is_boolean(),
+            _ => true,
+        };
+        if !valid_type {
+            return Err(format!("{name} must be of type {}", field["type"]));
+        }
+        if field["enum"].as_array().is_some_and(|choices| !choices.contains(value)) {
+            return Err(format!("{name} must be one of {}", field["enum"]));
+        }
+        if let Some(number) = value.as_u64() {
+            if field["minimum"].as_u64().is_some_and(|minimum| number < minimum)
+                || field["maximum"].as_u64().is_some_and(|maximum| number > maximum)
+            {
+                return Err(format!("{name} is out of range"));
+            }
+        }
+    }
+    for name in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        if !args.contains_key(name) {
+            return Err(format!("Missing required argument: {name}"));
+        }
+    }
+    Ok(())
+}
+
 fn number(args: &Value, key: &str, default: u64) -> Result<u64, String> {
     match args.get(key) {
         None => Ok(default),
@@ -80,7 +114,7 @@ fn call(catalog: &Catalog, name: &str, args: &Value) -> Result<Value,String> {
         let q=args["query"].as_str().unwrap_or("").to_lowercase();
         let kind=args["kind"].as_str();
         let offset=number(args,"offset",0)? as usize;
-        let limit=number(args,"limit",40)?.clamp(1,100) as usize;
+        let limit=number(args,"limit",40)? as usize;
         let matches: Vec<_>=catalog.assets.iter().filter(|a| kind.is_none_or(|kind| a.kind==kind)
             && (a.name.to_lowercase().contains(&q) || a.id.contains(&q) || a.map.contains(&q))).collect();
         let items: Vec<_>=matches.iter().skip(offset).take(limit)
@@ -93,21 +127,25 @@ fn call(catalog: &Catalog, name: &str, args: &Value) -> Result<Value,String> {
     let result=match name {
         "smrpg_select_asset" => catalog.select(asset,variant)?,
         "smrpg_inspect_asset" => {
-            let (bytes,model)=catalog.paint_selection(asset,variant,0)?;
-            let textures=if let Some(ref model)=model {
-                model.images.iter().enumerate().map(|(i,im)|{
+            let path = catalog.variant_path(asset, variant)?;
+            let (textures, triangles) = if asset.kind == "Texture" {
+                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let size = decode_png(&bytes)?.dimensions();
+                (vec![json!({"index":0,"name":asset.name,"dimensions":size})], None)
+            } else {
+                let model = Model::open(&path)?;
+                let textures = model.images.iter().enumerate().map(|(i,im)|{
                     let size=decode_png(&im.bytes).map(|png|png.dimensions()).ok();
                     json!({"index":i,"name":im.name,"dimensions":size})
-                }).collect::<Vec<_>>()
-            } else {
-                vec![json!({"index":0,"name":asset.name,"dimensions":decode_png(&bytes)?.dimensions()})]
+                }).collect::<Vec<_>>();
+                let triangles = model.meshes.iter().map(|m| m.tris.len()).sum::<usize>();
+                (textures, Some(triangles))
             };
-            let triangles=model.as_ref().map(|model|model.meshes.iter().map(|m|m.tris.len()).sum::<usize>());
             json!({"asset":asset.id,"name":asset.name,"kind":asset.kind,"map":asset.map,
                 "variant":variant,"variants":catalog.variants(asset),"triangles":triangles,"textures":textures})
         }
         "smrpg_view_asset" => {
-            let size=number(args,"size",768)?.clamp(128,1024) as u32;
+            let size=number(args,"size",768)? as u32;
             let path=catalog.variant_path(asset,variant)?;
             let yaw=args["yaw"].as_f64().unwrap_or(-20.).clamp(-360.,360.) as f32;
             let pitch=args["pitch"].as_f64().unwrap_or(10.).clamp(-85.,85.) as f32;
@@ -148,44 +186,73 @@ fn call(catalog: &Catalog, name: &str, args: &Value) -> Result<Value,String> {
     Ok(text_result(result))
 }
 
-pub(super) fn serve(catalog: &Catalog) -> Result<(),String> {
-    let stdin=io::stdin();
-    let mut stdout=io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let line=line.map_err(|e|e.to_string())?;
-        if line.trim().is_empty() { continue; }
-        let message: Value=match serde_json::from_str(&line) {
-            Ok(msg)=>msg,
-            Err(_) => {
-                writeln!(stdout,"{}",json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Parse error"}}))
-                    .map_err(|e|e.to_string())?;
-                stdout.flush().map_err(|e|e.to_string())?;
-                continue;
+fn call_request(catalog: &Catalog, definitions: &[Value], params: &Value) -> Result<Value, String> {
+    let name = string(params, "name")?;
+    let definition = definitions.iter().find(|tool| tool["name"] == name)
+        .ok_or_else(|| format!("Unknown tool: {name}"))?;
+    let empty = json!({});
+    let args = params.get("arguments").unwrap_or(&empty);
+    validate_arguments(&definition["inputSchema"], args)?;
+    call(catalog, name, args)
+}
+
+fn rpc_error(id: &Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+fn handle_line(line: &[u8], catalog: &Catalog, definitions: &Value) -> Option<Value> {
+    let Ok(message) = serde_json::from_slice::<Value>(line) else {
+        return Some(rpc_error(&Value::Null, -32700, "Parse error"));
+    };
+    let method = message["method"].as_str().filter(|_| message["jsonrpc"] == "2.0");
+    let Some(method) = method else {
+        return Some(rpc_error(&Value::Null, -32600, "Invalid request"));
+    };
+    let id = message.get("id")?;
+    if !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return Some(rpc_error(&Value::Null, -32600, "Invalid request"));
+    }
+    if message.get("params").is_some_and(|params| !params.is_object()) {
+        return Some(rpc_error(id, -32602, "Params must be an object"));
+    }
+    let params = &message["params"];
+    let result = match method {
+        "initialize" => {
+            if params.get("protocolVersion").is_some_and(|version| !version.is_string()) {
+                return Some(rpc_error(id, -32602, "protocolVersion must be a string"));
             }
-        };
-        let Some(id)=message.get("id") else { continue; };
-        let params=&message["params"];
-        let method=message["method"].as_str().unwrap_or("");
-        let reply=match method {
-            "initialize" => {
-                let requested=params["protocolVersion"].as_str().unwrap_or("");
-                let version=if matches!(requested,"2024-11-05"|"2025-03-26"|"2025-06-18"|"2025-11-25") {
-                    requested
-                } else { "2025-06-18" };
-                Ok(json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"gaw-smrpg","version":"0.1.0"}}))
+            let requested = params["protocolVersion"].as_str().unwrap_or("");
+            let version = match requested {
+                "2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25" => requested,
+                _ => "2025-06-18",
+            };
+            json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"gaw-smrpg","version":"0.1.0"}})
+        }
+        "ping" => json!({}),
+        "tools/list" => definitions.clone(),
+        "tools/call" => {
+            let tools = definitions["tools"].as_array().expect("tool definitions have a tools array");
+            call_request(catalog, tools, params)
+                .unwrap_or_else(|error| json!({"isError":true,"content":[{"type":"text","text":error}]}))
+        }
+        _ => return Some(rpc_error(id, -32601, "Method not found")),
+    };
+    Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+}
+
+pub(super) fn serve(catalog: &Catalog) -> Result<(), String> {
+    let mut stdin = io::stdin().lock();
+    let mut stdout = io::stdout().lock();
+    let definitions = tools();
+    let mut line = Vec::new();
+    while stdin.read_until(b'\n', &mut line).map_err(|e| e.to_string())? != 0 {
+        if !line.iter().all(u8::is_ascii_whitespace) {
+            if let Some(response) = handle_line(&line, catalog, &definitions) {
+                writeln!(stdout, "{response}").map_err(|e| e.to_string())?;
+                stdout.flush().map_err(|e| e.to_string())?;
             }
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(tools()),
-            "tools/call" => Ok(string(params,"name").and_then(|name|call(catalog,name,&params["arguments"]))
-                .unwrap_or_else(|e|json!({"isError":true,"content":[{"type":"text","text":e}]}))),
-            _ => Err(json!({"code":-32601,"message":"Method not found"})),
-        };
-        let response=match reply {
-            Ok(result)=>json!({"jsonrpc":"2.0","id":id,"result":result}),
-            Err(error)=>json!({"jsonrpc":"2.0","id":id,"error":error}),
-        };
-        writeln!(stdout,"{response}").map_err(|e|e.to_string())?;
-        stdout.flush().map_err(|e|e.to_string())?;
+        }
+        line.clear();
     }
     Ok(())
 }

@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 
 
 TOOLS = Path(__file__).parent
-SERVER = TOOLS / "gaw_mcp.py"
+SERVER = Path(os.environ.get("GAW_TEST_SERVER", TOOLS / "gaw_mcp.py"))
 FIXTURE = TOOLS / "prop_portability/make_fixture.py"
 NATIVE = os.environ.get("GAW_TEST_BIN")
 BLENDER = os.environ.get("GAW_TEST_BLENDER")
@@ -82,15 +82,109 @@ def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
 
 
 class McpTest(unittest.TestCase):
-    def exchange(self, root, messages, native=None, launch=(), timeout=30):
+    def exchange(self, root, messages, native=None, launch=(), timeout=30, *, catalog=None):
         argv = [sys.executable, "-B", str(SERVER), "--root", str(root)]
         if native:
             argv.extend(["--gaw", native])
         argv.extend(launch)
-        transcript = "\n".join(map(json.dumps, messages)) + "\n"
-        process = subprocess.run(argv, input=transcript, capture_output=True, text=True, timeout=timeout)
-        self.assertEqual(process.returncode, 0, process.stderr)
+        if catalog is not None:
+            argv = [native, "smrpg", "--catalog", str(catalog), "--mcp"]
+        lines = (row if isinstance(row, bytes) else json.dumps(row).encode("utf-8") for row in messages)
+        process = subprocess.run(argv, input=b"\n".join(lines) + b"\n",
+                                 capture_output=True, timeout=timeout)
+        self.assertEqual(process.returncode, 0, process.stderr.decode(errors="replace"))
         return {row["id"]: row for row in map(json.loads, process.stdout.splitlines())}
+
+    def check_protocol(self, root, native=None, catalog=None):
+        malformed = [
+            (b'{"broken":', -32700),
+            (b'{"value":' + b'9' * 5000 + b'}', -32700),
+            (b'{"value":NaN}', -32700),
+            (b'{"value":1e999}', -32700),
+            (b'{"value":"\xff"}', -32700),
+            ([], -32600),
+            ({**request(5, "ping"), "jsonrpc": "1.0"}, -32600),
+            ({**request(5, "ping"), "id": []}, -32600),
+            (request(None, "ping"), -32600),
+            ({**request(5, "ping"), "id": True}, -32600),
+            ({"jsonrpc": "2.0", "id": 5}, -32600),
+        ]
+        for message, code in malformed:
+            with self.subTest(message=repr(message)[:100], catalog=catalog is not None):
+                replies = self.exchange(root, [message, request("ok", "ping")], native, catalog=catalog)
+                self.assertEqual(replies[None]["error"]["code"], code)
+                self.assertEqual(replies["ok"]["result"], {})
+        replies = self.exchange(root, [
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":[]}',
+            request(2, "initialize", protocolVersion=[]),
+            request(3, "unknown"),
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            request(4, "ping"),
+        ], native, catalog=catalog)
+        self.assertEqual({key: row["error"]["code"] for key, row in replies.items() if "error" in row},
+                         {1: -32602, 2: -32602, 3: -32601})
+        self.assertEqual(set(replies), {1, 2, 3, 4})
+        self.assertEqual(replies[4]["result"], {})
+
+    def check_tool_schema(self, root, native=None, catalog=None):
+        discover = self.exchange(root, [request(1, "tools/list")], native, catalog=catalog)
+        listed = discover[1]["result"]["tools"]
+        messages = []
+        for tool in listed:
+            name, schema = tool["name"], tool["inputSchema"]
+            self.assertFalse(schema["additionalProperties"], name)
+            messages.append(call(f"{name}/unknown", name, extra_argument=True))
+            if schema["required"]:
+                messages.append(call(f"{name}/missing", name))
+        replies = self.exchange(root, messages, native, catalog=catalog)
+        for message in messages:
+            with self.subTest(case=message["id"]):
+                self.assertTrue(replies[message["id"]]["result"]["isError"])
+        return len(listed)
+
+    def test_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.check_protocol(root)
+            self.assertEqual(self.check_tool_schema(root), 41)
+            (root / "a.glb").touch()
+            replies = self.exchange(root, [
+                call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),
+                request(2, "ping"),
+            ])
+            self.assertIn("finite number", replies[1]["result"]["content"][0]["text"])
+            self.assertEqual(replies[2]["result"], {})
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_smrpg_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            png(root / "sample.png", 6, [25, 50, 75, 255] * 2)
+            catalog = root / "catalog.json"
+            catalog.write_text(json.dumps({"game": "smrpg", "version": 1, "assets": [
+                {"id": "sample", "name": "Sample", "kind": "Texture", "file": "sample.png"},
+            ]}), encoding="utf-8")
+            self.check_protocol(root, NATIVE, catalog)
+            self.assertEqual(self.check_tool_schema(root, NATIVE, catalog), 8)
+            invalid = [
+                ("smrpg_list_assets", {"query": 1}),
+                ("smrpg_list_assets", {"kind": "Other"}),
+                ("smrpg_list_assets", {"limit": 0}),
+                ("smrpg_list_assets", {"offset": -1}),
+                ("smrpg_list_assets", {"limit": 101}),
+                ("smrpg_view_asset", {"asset": "sample", "yaw": "90"}),
+                ("smrpg_inspect_asset", {"asset": "sample", "variant": None}),
+                ("smrpg_prepare_paint", {"asset": "sample", "kit": "trial",
+                                         "material": "wood", "fresh_uv": "false"}),
+            ]
+            replies = self.exchange(root, [
+                *(call(i, name, **args) for i, (name, args) in enumerate(invalid)),
+                request("null-args", "tools/call", name="smrpg_list_assets", arguments=None),
+                request("defaults", "tools/call", name="smrpg_list_assets"),
+            ], NATIVE, catalog=catalog)
+            for ident in [*range(len(invalid)), "null-args"]:
+                self.assertTrue(replies[ident]["result"]["isError"], replies[ident])
+            self.assertEqual(replies["defaults"]["result"]["structuredContent"]["total"], 1)
 
     def test_discovery_and_project_path_scope(self):
         with TemporaryDirectory() as folder:
@@ -114,6 +208,206 @@ class McpTest(unittest.TestCase):
                              "gaw_character_scene"} <= listed)
             for i in (3, 4, 5, 6):
                 self.assertTrue(replies[i]["result"]["isError"])
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_smrpg_catalog_workflow_with_textured_and_untextured_assets(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            crate = runpy.run_path(str(FIXTURE))["model_bytes"]()
+            doc_len = struct.unpack_from("<I", crate, 12)[0]
+            doc = json.loads(crate[20:20 + doc_len])
+            for key in ("images", "textures", "materials"):
+                doc.pop(key, None)
+            for mesh in doc["meshes"]:
+                for primitive in mesh["primitives"]:
+                    primitive.pop("material", None)
+            geometry = json.dumps(doc).encode()
+            geometry += b" " * (-len(geometry) % 4)
+            bin_chunk = crate[20 + doc_len:]
+            (root / "bare.glb").write_bytes(
+                struct.pack("<4sIIII", b"glTF", 2, 20 + len(geometry) + len(bin_chunk),
+                            len(geometry), 0x4E4F534A) + geometry + bin_chunk)
+            stock = root / "sample.png"
+            png(stock, 6, [25, 50, 75, 0, 25, 50, 75, 255])
+            original = stock.read_bytes()
+            (root / "broken.png").write_bytes(b"corrupt PNG")
+            (root / "inbox").mkdir()
+            png(root / "inbox/change.png", 6, [125, 150, 175, 255] * 2)
+            png(root / "inbox/paint.png", 6, [150, 20, 80, 255] * 8192, 128, 64)
+            catalog = root / "catalog.json"
+            catalog.write_text(json.dumps({"game": "smrpg", "version": 1, "assets": [
+                {"id": "sample", "name": "Sample", "kind": "Texture", "file": "sample.png"},
+                {"id": "bare", "name": "Bare Model", "kind": "Item", "file": "bare.glb"},
+                {"id": "broken", "name": "Broken", "kind": "Texture", "file": "broken.png"},
+            ]}), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "smrpg_list_assets", kind="Texture", query="sample"),
+                call(2, "smrpg_inspect_asset", asset="sample"),
+                call(3, "smrpg_inspect_asset", asset="bare"),
+                call(4, "smrpg_select_asset", asset="bare"),
+                call(5, "smrpg_view_asset", asset="bare", size=128),
+                call(6, "smrpg_retexture", asset="sample", png="change.png", output="changed"),
+                call(7, "smrpg_prepare_paint", asset="sample", kit="paint", material="Copper", longest=128),
+                call(8, "smrpg_apply_paint", asset="sample", kit="paint", png="paint.png", output="painted"),
+                call(9, "smrpg_upscale", asset="sample", variant="changed", longest=4, output="large"),
+                call(10, "smrpg_retexture", asset="sample", png="change.png", output="changed"),
+                call(11, "smrpg_retexture", asset="sample", png="../sample.png", output="escaped"),
+                call(12, "smrpg_apply_paint", asset="sample", kit="paint", png="change.png", output="bad-size"),
+                call(13, "smrpg_inspect_asset", asset="sample", variant="large"),
+                call(14, "smrpg_prepare_paint", asset="broken", kit="retry", material="Copper", longest=128),
+            ], NATIVE, catalog=catalog)
+            for ident in (10, 11, 12, 14):
+                self.assertTrue(replies[ident]["result"]["isError"], replies[ident])
+            data = {}
+            for ident, response in replies.items():
+                if ident not in (5, 10, 11, 12, 14):
+                    self.assertFalse(response["result"].get("isError"), response)
+                    data[ident] = response["result"]["structuredContent"]
+            self.assertEqual(data[1]["total"], 1)
+            self.assertEqual(data[2]["textures"][0]["dimensions"], [2, 1])
+            self.assertEqual(data[3]["textures"], [])
+            self.assertGreater(data[3]["triangles"], 0)
+            self.assertEqual(data[4]["asset"], "bare")
+            self.assertEqual(replies[5]["result"]["content"][1]["mimeType"], "image/png")
+            self.assertEqual((Path(data[6]["file"]).read_bytes()), (root / "inbox/change.png").read_bytes())
+            self.assertEqual((data[7]["width"], data[7]["height"]), (128, 64))
+            self.assertEqual((data[8]["width"], data[8]["height"]), (128, 64))
+            self.assertEqual((data[9]["width"], data[9]["height"]), (4, 2))
+            self.assertEqual(data[13]["variants"], ["stock", "changed", "large", "painted"])
+            self.assertEqual(stock.read_bytes(), original)
+            self.assertFalse((root / "paint-kits/broken/retry").exists())
+            (root / "broken.png").write_bytes(original)
+            replies = self.exchange(root, [
+                call(1, "smrpg_prepare_paint", asset="broken", kit="retry", material="Copper", longest=128),
+            ], NATIVE, catalog=catalog)
+            self.assertEqual(replies[1]["result"]["structuredContent"]["kit"], "retry")
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_smrpg_retexture_uses_the_image_index_when_names_repeat(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixture = runpy.run_path(str(FIXTURE))
+            crate = fixture["model_bytes"]()
+            doc_len = struct.unpack_from("<I", crate, 12)[0]
+            doc = json.loads(crate[20:20 + doc_len])
+            binary = crate[28 + doc_len:]
+            extra = fixture["atlas"]()
+            doc["images"].append({**doc["images"][0], "bufferView": len(doc["bufferViews"])})
+            doc["bufferViews"].append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(extra)})
+            binary += extra
+            doc["buffers"][0]["byteLength"] = len(binary)
+            binary += bytes(-len(binary) % 4)
+            encoded = json.dumps(doc).encode()
+            encoded += b" " * (-len(encoded) % 4)
+            model = (struct.pack("<4sIIII", b"glTF", 2, 28 + len(encoded) + len(binary),
+                                 len(encoded), 0x4E4F534A)
+                     + encoded + struct.pack("<II", len(binary), 0x004E4942) + binary)
+            (root / "crate.glb").write_bytes(model)
+            (root / "inbox").mkdir()
+            edited = fixture["atlas"](edited=True)
+            (root / "inbox/paint.png").write_bytes(edited)
+            catalog = root / "catalog.json"
+            catalog.write_text(json.dumps({"game": "smrpg", "version": 1, "assets": [
+                {"id": "crate", "name": "Crate", "kind": "Item", "file": "crate.glb"},
+            ]}), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "smrpg_retexture", asset="crate", image=1, png="paint.png", output="edited"),
+            ], NATIVE, catalog=catalog)
+            self.assertFalse(replies[1]["result"].get("isError"), replies[1])
+            result = replies[1]["result"]["structuredContent"]
+            self.assertEqual(result["image"], 1)
+            out = Path(result["file"]).read_bytes()
+            size = struct.unpack_from("<I", out, 12)[0]
+            saved = json.loads(out[20:20 + size])
+            images = []
+            for image in saved["images"]:
+                view = saved["bufferViews"][image["bufferView"]]
+                offset = 28 + size + view.get("byteOffset", 0)
+                images.append(out[offset:offset + view["byteLength"]])
+            self.assertEqual(images, [extra, edited])
+            self.assertEqual((root / "crate.glb").read_bytes(), model)
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_sprite_frames_scopes_the_image_referenced_by_the_manifest(self):
+        with TemporaryDirectory() as folder:
+            parent = Path(folder)
+            root = parent / "project"
+            root.mkdir()
+            sheet = parent / "outside.png"
+            png(sheet, 6, [25, 50, 75, 255] * 2)
+            manifest = {
+                "output": str(sheet), "clip": "Idle", "width": 2, "height": 1,
+                "duration_seconds": 0.25, "frame_duration_seconds": 0.25,
+                "frames": [{"index": 0, "rect": [0, 0, 2, 1], "time_seconds": 0}],
+            }
+            (root / "sheet.json").write_text(json.dumps(manifest), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_sprite_frames", manifest="sheet.json", output="idle.tres"),
+                request(2, "ping"),
+            ], NATIVE)
+            self.assertTrue(replies[1]["result"].get("isError"), replies[1])
+            self.assertFalse((root / "idle.tres").exists())
+            self.assertEqual(replies[2]["result"], {})
+            # Old absolute paths fall back to a copy beside a moved manifest.
+            sheet.replace(root / sheet.name)
+            replies = self.exchange(root, [
+                call(1, "gaw_sprite_frames", manifest="sheet.json", output="idle.tres"),
+            ], NATIVE)
+            result = replies[1]["result"]["structuredContent"]
+            self.assertEqual(result["report"]["textures"], [sheet.name])
+            self.assertIn('path="outside.png"', (root / "idle.tres").read_text(encoding="utf-8"))
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_model_review_and_sprite_workflow_over_stdio(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixture = runpy.run_path(str(FIXTURE))
+            crate = skinned_fixture(fixture["model_bytes"]())
+            for name in ("before", "after"):
+                (root / name).mkdir()
+            (root / "before/crate.glb").write_bytes(crate)
+            before, after = "before/crate.glb", "after/crate.glb"
+            (root / "paint.png").write_bytes(fixture["atlas"](edited=True))
+            replies = self.exchange(root, [
+                call(1, "gaw_texture_usage", model=before),
+                call(2, "gaw_extract_texture", model=before, image_index=0, output="extracted.png"),
+                call(3, "gaw_swap_texture", model=before, image_index=0, png="paint.png", output=after),
+                call(4, "gaw_compare", before=before, after=after, fail_on="textures"),
+                call(5, "gaw_compare_tree", before="before", after="after", fail_on="textures"),
+                call(6, "gaw_inventory", folder="after"),
+                call(7, "gaw_report", model=after),
+                call(8, "gaw_uv", model=after),
+                call(9, "gaw_clips", model=after, clip="Fixture move"),
+                call(10, "gaw_sprite_sheet", model=after, clip_index=0, frames=3,
+                     columns=2, size=64, output="sheet.png"),
+                call(11, "gaw_render", model=after, clip_index=0, size=96,
+                     model_only=True, output="still.png"),
+                call(12, "gaw_deform", before=before, after=after, steps=3),
+                call(13, "gaw_extract_texture", model=before, image_index=4, output="invalid.png"),
+                call(14, "gaw_report", model="missing.glb"),
+            ], NATIVE)
+            data = {}
+            for ident in range(1, 13):
+                response = replies[ident]["result"]
+                self.assertFalse(response.get("isError"), response)
+                data[ident] = response["structuredContent"]
+            for ident in (13, 14):
+                self.assertTrue(replies[ident]["result"]["isError"], replies[ident])
+            self.assertEqual((root / "extracted.png").read_bytes(), fixture["atlas"]())
+            self.assertEqual((root / before).read_bytes(), crate)
+            self.assertTrue((root / "still.png").read_bytes().startswith(b"\x89PNG"))
+            self.assertFalse((root / "invalid.png").exists())
+            self.assertEqual([data[index]["exit_code"] for index in (4, 5)], [2, 2])
+            self.assertEqual(data[7]["report"]["triangles"], 12)
+            sheet = data[10]["report"]
+            self.assertEqual(len(sheet["frames"]), 3)
+            self.assertEqual((sheet["width"], sheet["height"]), (128, 128))
+            (root / "sheet.json").write_text(json.dumps(sheet), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_sprite_frames", manifest="sheet.json", output="crate.tres"),
+            ], NATIVE)
+            animations = replies[1]["result"]["structuredContent"]["report"]["animations"]
+            self.assertEqual(animations, [{"name": "Fixture move", "frames": 3, "fps": 3.0}])
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_stdio_returns_a_native_policy_violation_as_data(self):

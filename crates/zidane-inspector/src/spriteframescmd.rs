@@ -60,7 +60,7 @@ fn validate(m: &Manifest) -> Result<(), String> {
     Ok(())
 }
 
-fn load_manifest(path: &Path) -> Result<(Manifest, PathBuf), String> {
+fn load_manifest(path: &Path, scope: Option<&Path>) -> Result<(Manifest, PathBuf), String> {
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let m: Manifest = if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
         // Windows PowerShell 5 writes redirected stdout as UTF-16LE.
@@ -89,6 +89,9 @@ fn load_manifest(path: &Path) -> Result<(Manifest, PathBuf), String> {
         parent.join(filename)
     };
     let sheet = fs::canonicalize(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if scope.is_some_and(|root| !crate::project::within(&sheet, root)) {
+        return Err("the manifest's sprite sheet must be inside the project folder".into());
+    }
     if !sheet
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("png"))
@@ -199,6 +202,7 @@ pub fn run(args: &Args) -> Result<(), String> {
     let mut inputs = Vec::new();
     let mut output = None;
     let mut json = false;
+    let mut scope = None;
     let mut words = args.0.iter().map(String::as_str);
     while let Some(word) = words.next() {
         match word {
@@ -211,6 +215,7 @@ pub fn run(args: &Args) -> Result<(), String> {
                 ))
             }
             "--json" => json = true,
+            "--project-only" => scope = Some(crate::project::get().root.as_path()),
             _ if word.starts_with("--") => {
                 return Err(format!("unknown or repeated sprite-frames option {word}"))
             }
@@ -238,7 +243,7 @@ pub fn run(args: &Args) -> Result<(), String> {
     let mut animations = Vec::new();
     let mut names = HashSet::new();
     for path in inputs {
-        let (m, sheet) = load_manifest(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let (m, sheet) = load_manifest(path, scope).map_err(|e| format!("{}: {e}", path.display()))?;
         if !names.insert(m.clip.clone()) {
             return Err(format!(
                 "duplicate animation name {:?} in {}",
