@@ -12,7 +12,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 
-SERVER = Path(__file__).with_name("gaw_mcp.py")
+TOOLS = Path(__file__).parent
+SERVER = TOOLS / "gaw_mcp.py"
+FIXTURE = TOOLS / "prop_portability/make_fixture.py"
 NATIVE = os.environ.get("GAW_TEST_BIN")
 
 
@@ -88,7 +90,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "request.json").write_text('{"note":"fixture paint request"}')
-            fixture = runpy.run_path(str(SERVER.parent / "prop_portability/make_fixture.py"))
+            fixture = runpy.run_path(str(FIXTURE))
             (root / "fixture.glb").write_bytes(fixture["model_bytes"]())
             reply = self.exchange(root, [
                 call(1, "gaw_request", request="request.json"),
@@ -161,7 +163,7 @@ class McpTest(unittest.TestCase):
     def test_bake_workflow_keeps_reports_and_project_safe_output_names(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            fixture = runpy.run_path(str(SERVER.parent / "prop_portability/make_fixture.py"))
+            fixture = runpy.run_path(str(FIXTURE))
             model = fixture["model_bytes"]()
             (root / "crate.glb").write_bytes(model)
             (root / "unsafe.glb").write_bytes(model.replace(b"crate.png", b"../ab.png"))
