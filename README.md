@@ -23,7 +23,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Character references** aligns front and side artwork and measures width and depth at marked heights. [Character reference setup](skills/gaw/references/character-references.md)
 - **Terrain review** opens a heightfield and shows its hillshade, artifact overlay, and check results. [Terrain tools](skills/gaw/references/terrain.md).
 - **Scene Patch** fits and color-matches replacement PNGs, cleans transparent fringes, and maps or reduces local purple drift. [Scene Patch workflow](skills/gaw/references/scene-patch.md)
-- **Texture Paint** draws and replays paint or clone strokes inside a saved atlas mask. [Texture Paint workflow](skills/gaw/references/texture-paint.md)
+- **Texture Paint** draws and replays paint or clone strokes inside an atlas mask. It can build one from a mesh and flag texels shared with other surfaces. [Texture Paint workflow](skills/gaw/references/texture-paint.md)
 - **Sewing-pattern UV layout** (`pattern`): cuts a model into pieces by body part, flattens each piece, stands it upright, pairs left and right pieces side by side and packs them at one texel density. Built in, no Blender needed. Stock folds and stacked mirror copies come apart, so every surface gets its own pixels.
 - **Dense UV re-layout** (`relayout`): the older route. It runs a script in Blender 5.2 (headless) and copies the old paint across.
 - **Paint projection bake** (`bake`): project a painted picture onto the texture atlas from a chosen camera, with guide, ID and depth images and a leak check.

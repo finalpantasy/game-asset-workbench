@@ -82,7 +82,84 @@ def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
             + encoded + struct.pack("<II", len(data), 0x004E4942) + data)
 
 
+def uv_mask_fixture(root, width=8, height=4):
+    png(root / "atlas.png", 6, [150, 100, 60, 255] * (width * height), width, height)
+    quad = [0, 1, 2, 0, 2, 3]
+    blob = bytearray()
+    views, accessors = [], []
+
+    def view(data):
+        blob.extend(bytes(-len(blob) % 4))
+        views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(data)})
+        blob.extend(data)
+        return len(views) - 1
+
+    def attr(values, fmt, component, kind, count):
+        accessors.append({"bufferView": view(struct.pack(f"<{len(values)}{fmt}", *values)),
+                          "componentType": component, "type": kind, "count": count})
+        return len(accessors) - 1
+
+    positions = attr([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], "f", 5126, "VEC3", 4)
+    first_uv = attr([0, 0, .75, 0, .75, 1, 0, 1], "f", 5126, "VEC2", 4)
+    second_uv = attr([0, 0, .5, 0, .5, 1, 0, 1], "f", 5126, "VEC2", 4)
+    indices = attr(quad, "H", 5123, "SCALAR", 6)
+    image_view = view((root / "atlas.png").read_bytes())
+    doc = {
+        "asset": {"version": "2.0"},
+        "meshes": [
+            {"name": "Body", "primitives": [{"attributes": {"POSITION": positions, "TEXCOORD_0": first_uv},
+                                              "indices": indices, "material": 0}]},
+            {"name": "Hair", "primitives": [{
+                "attributes": {"POSITION": positions, "TEXCOORD_0": first_uv, "TEXCOORD_1": second_uv},
+                "indices": indices,
+                "extensions": {"KHR_materials_variants": {"mappings": [{"material": 1, "variants": [0]}]}},
+            }]},
+        ],
+        "extensions": {"KHR_materials_variants": {"variants": [{"name": "Alt"}]}},
+        "materials": [
+            {"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}},
+            {"normalTexture": {"index": 0, "extensions": {
+                "KHR_texture_transform": {"texCoord": 1, "offset": [.5, 0]},
+            }}},
+        ],
+        "samplers": [{"wrapS": 33071, "wrapT": 33071}],
+        "textures": [{"source": 0, "sampler": 0}],
+        "images": [{"bufferView": image_view, "mimeType": "image/png"}],
+        "bufferViews": views, "accessors": accessors, "buffers": [{"byteLength": len(blob)}],
+    }
+    encoded = json.dumps(doc, separators=(",", ":")).encode()
+    encoded += b" " * (-len(encoded) % 4)
+    blob.extend(bytes(-len(blob) % 4))
+    (root / "overlap.glb").write_bytes(
+        struct.pack("<4sIIII", b"glTF", 2, 28 + len(encoded) + len(blob), len(encoded), 0x4E4F534A)
+        + encoded + struct.pack("<II", len(blob), 0x004E4942) + blob
+    )
+
+
 class McpTest(unittest.TestCase):
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_texture_uv_mask_locks_shared_and_filtered_texels(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            uv_mask_fixture(root)
+            args = dict(model="overlap.glb", image_index=0, mesh_index=0)
+            replies = self.exchange(root, [
+                call(1, "gaw_texture_uv_mask", output="kit", **args),
+                call(2, "gaw_texture_uv_mask", output="invalid", **{**args, "mesh_index": 1}),
+                call(3, "gaw_texture_uv_mask", output="kit", **args),
+            ], NATIVE)
+            output = replies[1]["result"]["structuredContent"]
+            report = output["report"]
+            self.assertEqual(report["selected_texels"], 24)
+            self.assertEqual(report["shared_texels"], 8)
+            self.assertEqual(report["filter_guard_texels"], 4)
+            self.assertEqual(report["paintable_texels"], 12)
+            self.assertEqual([row["mesh_index"] for row in report["blockers"]], [1])
+            self.assertEqual((root / "kit/atlas.png").read_bytes(), (root / "atlas.png").read_bytes())
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_texture_paint_replays_a_masked_recipe(self):
         with TemporaryDirectory() as folder:
@@ -300,7 +377,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 44)
+            self.assertEqual(self.check_tool_schema(root), 45)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

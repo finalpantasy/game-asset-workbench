@@ -23,6 +23,8 @@ Use project-relative paths. Sprite sheet PNGs referenced by a SpriteFrames manif
 
 Call `gaw_texture_paint` with project-relative `source`, `mask`, and `recipe` files and a new `output` folder. The report confirms alpha and mask preservation. Use the returned `painted.png` with `gaw_swap_texture` to place it into a copy of a model. [Stroke schema and desktop workflow](../skills/gaw/references/texture-paint.md)
 
+Call `gaw_texture_uv_mask` with a `model`, `image_index`, raw glTF `mesh_index`, and new `output` folder. Add `primitive_index` to narrow the selection. Pass the exported `atlas.png` and `mask.png` to `gaw_texture_paint`. The report lists the material uses that blocked paint. [UV mask coverage](../skills/gaw/references/texture-paint.md#make-a-mask-from-a-glb)
+
 Set `--blender`, `--pymusiclooper`, or `--fadtk` at launch to use a separate installation. Audio helpers use FFmpeg from PATH. Bandwidth profiling and restoration comparison need NumPy in the server's Python environment. The server returns JSON reports and paths for new outputs, including exit code 2 and the measured finding when a valid check detects a violation. Missing files return a tool error.
 
 To use FFIX lookup, set `--ffix-library` when you start the server. Choose a trusted reference library because GAW runs its Python query helper.

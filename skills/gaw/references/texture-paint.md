@@ -17,6 +17,20 @@ gaw swap model.glb --image-index 0 --png atlas-review/painted.png --out edited.g
 
 MCP clients can call `gaw_texture_paint` to replay, `gaw_swap_texture` to save a model copy, and `gaw_texture_usage` to see which mesh primitives share an atlas before editing.
 
+## Make a mask from a GLB
+
+In **Texture Paint → UV mask from GLB**, select an embedded PNG atlas and a mesh. Choose a single primitive if you want to paint a smaller area. **Export and load mask** takes you to **UV coverage**. Teal texels are paintable. Orange marks shared coverage, and yellow marks texels locked for base-level filtering.
+
+[UV coverage on a GLB with deliberately overlapping UVs](../../../docs/screenshots/texture-uv-mask.png)
+
+```powershell
+gaw textures uv-mask model.glb --image-index 0 --mesh-index 2 --primitive-index 0 --out-dir face-mask
+```
+
+Use the indices from `gaw textures model.glb --usage --json`. The export includes the original `atlas.png`, the editable `mask.png`, the `coverage.png` overlay, and `uv-mask.json` with the mesh, primitive, and material uses that overlap the selection. Switch to **Painted** to edit with the mask already loaded.
+
+Coverage follows the base-color UVs of the selected surfaces, including texture transforms and sampler wrapping. Other surfaces and material slots that use the image can lock pixels, including in material variants. Multiple instances of the selected mesh share its edit. Mipmaps can mix areas beyond the base-level filter guard, so review the result at gameplay distance.
+
 ## Stroke recipe
 
 Coordinates start from the top-left edge, with the first pixel centered at `[0.5, 0.5]`. Match the atlas dimensions. One point makes a dab. Multiple points form a continuous path whose coverage stays consistent even if the path crosses itself.
