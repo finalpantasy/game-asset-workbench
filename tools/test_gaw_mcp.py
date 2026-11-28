@@ -562,11 +562,47 @@ class McpTest(unittest.TestCase):
             self.assertEqual(struct.unpack_from(">II", (root / "flipbook/pass-01-add.png").read_bytes(), 16),
                              (256, 192))
 
+    def test_vfx_capture_aligns_recordings_by_combat_outcome(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, pre, hp in [("stock", 2, 5), ("candidate", 1, 4)]:
+                capture = root / name
+                capture.mkdir()
+                ticks = [-999] * pre + [1, 12, 12, -999]
+                csv = ["frame,seconds,native_tick,primary_hp"]
+                for i, tick in enumerate(ticks):
+                    seconds = i / 60 + (0.001 if i > 1 else 0)
+                    csv.append(f"{i},{seconds:.6f},{tick},{10 if i <= pre else hp}")
+                (capture / "frames.csv").write_text("\n".join(csv), encoding="utf-8")
+                (capture / "complete.txt").write_text(
+                    f"Captured {len(ticks)} native camera frames.\nTarget 16 HP 10 -> {hp}.", encoding="utf-8")
+                (capture / "trace.txt").write_text(
+                    "Caster release ATTACK animation frame 0, effect frame -999, capture time 0.017",
+                    encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_capture_review", stock="stock", candidate="candidate", output="review"),
+                call(2, "gaw_vfx_capture_review", stock="stock", candidate="candidate", cue="chant", output="invalid"),
+            ])
+            result = replies[1]["result"]
+            self.assertFalse(result.get("isError"), result)
+            report = result["structuredContent"]["report"]
+            self.assertEqual(report["anchor"], "hp_change")
+            a, b = [row["cues"]["hp_change"] for row in report["takes"]]
+            self.assertEqual((a["frame"], b["frame"]), (3, 2))
+            self.assertEqual((a["native_tick"], b["native_tick"]), (12, 12))
+            self.assertEqual((a["video_seconds"], b["video_seconds"]), (0.05, 2 / 60))
+            self.assertNotEqual(a["recorded_seconds"], a["video_seconds"])
+            self.assertTrue(report["comparison"]["cues"]["hp_change"]["native_tick_matches"])
+            self.assertFalse(report["comparison"]["target_hp_matches"])
+            self.assertIn("review/review.html", result["structuredContent"]["artifacts"])
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+
     def test_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 48)
+            self.assertEqual(self.check_tool_schema(root), 49)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

@@ -37,3 +37,14 @@ Choose Front, Side, or Top in the browser. Open **Flipbook export**, then set th
     gaw sprite-frames effect-flipbook/pass-01-add.json --out effect-flipbook/particles.tres
 
 The command and MCP tool use installed Chromium, Chrome, or Edge. Set GAW_CHROMIUM to the browser executable if it lives outside the standard locations. Each manifest also works with gaw_sprite_frames. For mixed blends, play the sheets together in flipbook.json order. Use an additive material for add sheets and a straight-alpha material for alpha sheets. Position the sprite with pivot_pixels as its origin.
+
+
+## Review native FFIX captures
+
+Use the capture folders produced by the FFIX native review harness. Keep frames.csv and complete.txt together. Capture metadata supplies the frame rate when available. A trace adds caster cues if it recorded them.
+
+    python tools/vfx_capture_review.py --stock stock-take --candidate edited-take --encode-video --out-dir cast-review
+
+Open review.html. It aligns the takes at HP or status change when both recorded it. Use **Align at** to select another cue that both takes share. Each cue button can also jump the shared timeline. Check the native tick and target outcomes in capture-review.json before comparing the visuals.
+
+FFmpeg is required for --encode-video. The encoded videos retain one frame per capture row. Without encoding, the review page can open full takes with the same frame order and rate. The report distinguishes the recorded timestamp from the video's frame-based timestamp. Use the full take rather than a trimmed comparison clip.

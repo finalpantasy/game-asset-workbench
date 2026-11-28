@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FFIX Capture Review</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui,sans-serif; background: #101518; color: #e5ecec;
+        --panel: #192227; --line: #35444a; --muted: #afc0bf; --accent: #9de9d2; }
+* { box-sizing: border-box; }
+body { max-width: 1540px; margin: 0 auto; padding: 24px; }
+header { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
+h1 { margin: 0; font-size: clamp(1.3rem,3vw,1.85rem); }
+button,input,select { font: inherit; }
+button,select { border: 1px solid var(--line); border-radius: 6px; background: #243338; padding: 7px 10px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button:focus-visible,select:focus-visible,input:focus-visible { outline: 2px solid var(--accent); }
+label { display: inline-flex; align-items: center; gap: 8px; }
+.timeline,article { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.timeline { padding: 12px; margin-bottom: 14px; }
+.transport { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+#time { flex: 1 1 180px; accent-color: var(--accent); }
+output,.caption { font-variant-numeric: tabular-nums; color: var(--muted); }
+#comparison { margin: 8px 0 0; color: var(--muted); }
+#takes { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,440px),1fr)); gap: 14px; }
+article { overflow: hidden; }
+article header { margin: 0; padding: 10px 12px; }
+h2 { font-size: 1.05rem; margin: 0; }
+.take-name { color: var(--muted); word-break: break-word; }
+video { display: block; width: 100%; aspect-ratio: 16/9; background: #101518; }
+.panel { padding: 10px 12px; }
+.panel p { margin: 0 0 8px; }
+.cues { display: flex; flex-wrap: wrap; gap: 6px; }
+.cues button { text-align: left; white-space: normal; }
+.cues small { display: block; color: var(--muted); margin-top: 3px; }
+ul { margin: 8px 0 0; padding-left: 19px; }
+@media (max-width: 590px) { body { padding: 12px; } .transport label { order: 1; } }
+</style>
+<header>
+    <h1>FFIX Capture Review</h1>
+    <label>Align at <select id="anchor"></select></label>
+</header>
+<section class="timeline" aria-label="Shared capture timeline">
+    <div class="transport">
+        <button id="play" aria-label="Play or pause both takes">Play</button>
+        <button id="back">Previous frame</button>
+        <button id="next">Next frame</button>
+        <input id="time" type="range" step="any" aria-label="Seconds relative to the alignment cue">
+        <output id="clock" for="time" aria-live="off"></output>
+        <label>Speed <select id="speed"><option value="1">1×</option><option value="0.5">½×</option><option value="0.25">¼×</option></select></label>
+    </div>
+    <p id="comparison"></p>
+</section>
+<main id="takes"></main>
+<template id="take-template">
+    <article>
+        <header>
+            <div><h2></h2><div class="take-name"></div></div>
+            <input type="file" accept="video/*" hidden>
+            <button class="load">Open full video…</button>
+        </header>
+        <video muted playsinline preload="auto"></video>
+        <div class="panel">
+            <p class="caption" role="status"></p>
+            <div class="cues" aria-label="Recorded cues"></div>
+            <ul class="outcomes"></ul>
+        </div>
+    </article>
+</template>
+<script id="capture-data" type="application/json"><!-- CAPTURE_DATA --></script>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const report = JSON.parse($("capture-data").textContent);
+const names = {
+    hp_change: "HP change", status_change: "Status change", release: "Caster release",
+    effect_start: "Effect starts", prepare: "Caster prepares", chant: "Caster chants",
+    last_active_frame: "Last active frame",
+};
+const anchor = $("anchor"), slider = $("time");
+let offset = 0, playing = false, last = null;
+for (const name of report.available_anchors) anchor.add(new Option(names[name], name));
+anchor.value = report.anchor;
+
+function signed(seconds) {
+    return (seconds >= 0 ? "+" : "") + seconds.toFixed(3) + " s";
+}
+function stopPlayback() {
+    playing = false;
+    $("play").textContent = "Play";
+}
+function move(seconds) {
+    stopPlayback();
+    offset = Math.min(+slider.max, Math.max(+slider.min, seconds));
+}
+function cueOffset(take) {
+    return take.cues[anchor.value].video_seconds;
+}
+
+function setupTake(take, index) {
+    const fragment = $("take-template").content.cloneNode(true);
+    const article = fragment.querySelector("article");
+    const video = article.querySelector("video");
+    const input = article.querySelector("input");
+    const caption = article.querySelector(".caption");
+    const outcomes = article.querySelector(".outcomes");
+    const targets = take.context.targets;
+    const targetLabel = targets === undefined ? null : targets + (targets === 1 ? " target" : " targets");
+    const context = [take.label, take.context.spell, take.context.battle, targetLabel,
+                     take.video_fps + " fps"].filter(Boolean);
+    article.querySelector("h2").textContent = index ? "Candidate" : "Stock";
+    article.querySelector(".take-name").textContent = context.join(" · ");
+    const state = {take, video, caption, ready: false, mediaError: "", url: null};
+    const format = "Load a full " + take.video_seconds.toFixed(3) + " s take at " + take.video_fps + " fps.";
+    state.mediaError = format;
+    article.querySelector(".load").addEventListener("click", () => input.click());
+    input.addEventListener("change", () => {
+        const file = input.files[0];
+        if (!file) return;
+        if (state.url) URL.revokeObjectURL(state.url);
+        state.url = URL.createObjectURL(file);
+        state.ready = false;
+        state.mediaError = "Loading video…";
+        video.src = state.url;
+    });
+    video.addEventListener("loadedmetadata", () => {
+        state.ready = Number.isFinite(video.duration) &&
+            Math.abs(video.duration - take.video_seconds) <= Math.max(0.02, 1.5 / take.video_fps);
+        state.mediaError = state.ready ? "" : "Video length differs. " + format;
+    });
+    video.addEventListener("error", () => {
+        state.ready = false;
+        state.mediaError = "Unable to play this video. " + format;
+    });
+    if (take.video) {
+        state.mediaError = "Loading video…";
+        video.src = take.video;
+    }
+    for (const [name, cue] of Object.entries(take.cues).sort((a, b) => a[1].frame - b[1].frame)) {
+        const button = document.createElement("button");
+        button.append(names[name]);
+        const info = document.createElement("small");
+        info.textContent = "Frame " + cue.frame + (cue.native_tick === null ? "" : " · tick " + cue.native_tick);
+        button.append(info);
+        button.addEventListener("click", () => move(cue.video_seconds - cueOffset(take)));
+        article.querySelector(".cues").append(button);
+    }
+    function addOutcome(text) {
+        const item = document.createElement("li");
+        item.textContent = text;
+        outcomes.append(item);
+    }
+    for (const [target, before, after] of take.target_hp) addOutcome("Target " + target + " HP " + before + " → " + after);
+    const hp = take.cues.hp_change, status = take.cues.status_change;
+    if (!take.target_hp.length && hp) addOutcome("Primary HP " + hp.before + " → " + hp.after);
+    if (status) addOutcome("Primary status " + status.before + " → " + status.after);
+    if (!outcomes.children.length) outcomes.hidden = true;
+    $("takes").append(article);
+    return state;
+}
+
+const players = report.takes.map(setupTake);
+
+function align() {
+    slider.min = -Math.max(...report.takes.map(cueOffset));
+    slider.max = Math.max(...report.takes.map(take => take.video_seconds - cueOffset(take)));
+    move(0);
+    const result = report.comparison;
+    const messages = [];
+    if (result) {
+        const match = result.cues[anchor.value];
+        if (match.native_tick_matches === true) messages.push("Native tick matches across both takes");
+        if (match.native_tick_matches === false) messages.push("Native ticks differ at this cue");
+        if (result.target_hp_matches === true) messages.push("Target HP outcomes match");
+        if (result.target_hp_matches === false) messages.push("Target HP outcomes differ");
+        if (match.outcome_matches === false && anchor.value === "status_change") messages.push("Status outcomes differ");
+        if (match.outcome_matches === false && anchor.value === "hp_change" && result.target_hp_matches === null) {
+            messages.push("Primary HP outcomes differ");
+        }
+        const mismatches = Object.keys(result.context).filter(key => !result.context[key]);
+        if (mismatches.length) messages.push("Capture metadata differs: " + mismatches.join(", "));
+    }
+    $("comparison").textContent = messages.join(" · ");
+    $("comparison").hidden = !messages.length;
+}
+anchor.addEventListener("change", align);
+slider.addEventListener("input", () => move(slider.valueAsNumber));
+$("back").addEventListener("click", () => move(offset - 1 / report.takes[0].video_fps));
+$("next").addEventListener("click", () => move(offset + 1 / report.takes[0].video_fps));
+$("play").addEventListener("click", () => {
+    if (playing) return stopPlayback();
+    if (offset >= +slider.max) offset = +slider.min;
+    playing = true;
+    $("play").textContent = "Pause";
+});
+
+function updateTake(state, speed) {
+    const {take, video, caption, ready, mediaError} = state;
+    const rawTime = cueOffset(take) + offset;
+    const inRange = rawTime >= -0.000001 && rawTime < take.video_seconds;
+    const time = Math.min(take.video_seconds - 1 / take.video_fps, Math.max(0, rawTime));
+    const frame = Math.min(take.frame_count - 1, Math.floor(time * take.video_fps + 0.00001));
+    const note = rawTime < -0.000001 ? "Before this take" : rawTime >= take.video_seconds ? "After this take" : "";
+    const content = mediaError || ("Video frame " + frame + " / " + (take.frame_count - 1) +
+                    " · " + time.toFixed(3) + " s" + (note ? " · " + note : ""));
+    if (caption.textContent !== content) caption.textContent = content;
+    if (!ready) return;
+    const runVideo = playing && inRange;
+    if (!runVideo && !video.paused) video.pause();
+    if (video.playbackRate !== speed) video.playbackRate = speed;
+    const seek = runVideo ? time : (frame + 0.25) / take.video_fps;
+    const tolerance = runVideo ? Math.max(.055, 2 / take.video_fps) : .2 / take.video_fps;
+    if (!video.seeking && Math.abs(video.currentTime - seek) > tolerance) video.currentTime = seek;
+    if (runVideo && video.paused && !video.seeking) video.play().catch(() => {});
+}
+
+function animate(now) {
+    const speed = +$("speed").value;
+    if (playing && last !== null) {
+        offset = Math.min(+slider.max, offset + Math.min(.15, (now - last) / 1000) * speed);
+        if (offset >= +slider.max) stopPlayback();
+    }
+    last = now;
+    slider.value = offset;
+    $("clock").value = signed(offset);
+    players.forEach(player => updateTake(player, speed));
+    requestAnimationFrame(animate);
+}
+align();
+requestAnimationFrame(animate);
+</script>
+</html>
