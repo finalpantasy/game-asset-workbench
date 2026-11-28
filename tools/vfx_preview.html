@@ -24,6 +24,12 @@ section, aside { border: 1px solid var(--line); border-radius: 9px; background: 
 .viewports figure { margin: 0; display: flex; flex-direction: column-reverse; justify-content: flex-end; }
 .viewports figure[hidden] { display: none; }
 canvas, video { width: 100%; aspect-ratio: 16/9; display: block; background: #151b20; }
+.particle-stage { position: relative; }
+#gpu-viewport { position: absolute; inset: 0; background: transparent; pointer-events: none; }
+#gpu-viewport[hidden], #bloom-row[hidden] { display: none; }
+#bloom-row input { width: 86px; }
+#renderer-status { display: block; padding: 0 12px 10px; white-space: normal; }
+#renderer-status:empty { display: none; }
 figcaption { padding: 5px 10px; color: var(--text-muted); }
 #offset-row input { width: 85px; }
 #offset-row[hidden] { display: none; }
@@ -63,7 +69,10 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
                 <figcaption>Stock capture</figcaption>
             </figure>
             <figure>
-                <canvas id="viewport" width="960" height="540" aria-label="Simulated particle layers"></canvas>
+                <div class="particle-stage">
+                    <canvas id="viewport" width="960" height="540" aria-label="Simulated particle layers"></canvas>
+                    <canvas id="gpu-viewport" width="960" height="540" aria-hidden="true" hidden></canvas>
+                </div>
                 <figcaption>Authored effect</figcaption>
             </figure>
         </div>
@@ -82,12 +91,19 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
             <label>Playback
                 <select id="speed"><option value="1">1×</option><option value="0.25">¼×</option><option value="0.5">½×</option></select>
             </label>
+            <label>Renderer
+                <select id="renderer"><option value="canvas">Canvas</option><option value="webgpu">WebGPU</option></select>
+            </label>
+            <label id="bloom-row" hidden>Bloom
+                <input type="range" id="bloom" min="0" max="2" value="0.7" step="0.05">
+            </label>
             <label id="offset-row" hidden>Stock offset
                 <input id="offset" type="number" step="any" min="0" value="0"
                        title="Time in the stock video that aligns with the start of the authored effect">
             </label>
             <output id="count" aria-live="off"></output>
         </div>
+        <output id="renderer-status" role="status"></output>
         <div id="layers" aria-label="Visible layers"></div>
     </section>
     <aside>
@@ -143,6 +159,7 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
 <script type="application/json" id="effect-data"><!-- EFFECT_DATA --></script>
 <script>
 /* WORKSHOP_RENDERER */
+/* WORKSHOP_GPU */
 </script>
 <script>
 "use strict";
@@ -153,6 +170,46 @@ const layerAt = (index) => recipe.emitters[index];
 const $ = (id) => document.getElementById(id);
 const canvas = $("viewport");
 const ctx = canvas.getContext("2d");
+const gpuCanvas = $("gpu-viewport"), rendererSelect = $("renderer");
+let gpu = null, gpuFrame = null;
+
+function showRenderer(enabled, message = "") {
+    gpuCanvas.hidden = !enabled;
+    $("bloom-row").hidden = !enabled;
+    rendererSelect.value = enabled ? "webgpu" : "canvas";
+    $("renderer-status").value = message;
+    gpuFrame = null;
+}
+
+function rendererLost(renderer, message) {
+    if (gpu !== renderer) return;
+    gpu = null;
+    if (rendererSelect.value === "webgpu") showRenderer(false, message);
+    renderer.dispose();
+}
+
+async function selectRenderer(value) {
+    if (value === "canvas") {
+        showRenderer(false);
+        return;
+    }
+    if (!gpu) {
+        rendererSelect.disabled = true;
+        $("renderer-status").value = "Starting WebGPU…";
+        try {
+            gpu = await VfxGpu.start(gpuCanvas, effect.particles.length, rendererLost);
+        } catch (error) {
+            showRenderer(false, "WebGPU could not start. Using Canvas.");
+            console.warn(error);
+        } finally {
+            rendererSelect.disabled = false;
+        }
+    }
+    if (gpu) showRenderer(true);
+}
+rendererSelect.addEventListener("change", () => selectRenderer(rendererSelect.value));
+$("bloom").value = effect.preview.bloom;
+if (effect.preview.renderer === "webgpu") selectRenderer("webgpu");
 const settings = $("emitter"), stock = $("stock");
 let stockUrl = null;
 $("open-stock").addEventListener("click", () => $("stock-file").click());
@@ -197,7 +254,10 @@ for (const [index, layer] of effect.layers.entries()) {
     const check = document.createElement("input");
     check.type = "checkbox";
     check.checked = true;
-    check.addEventListener("change", () => { visible[index] = check.checked; });
+    check.addEventListener("change", () => {
+        visible[index] = check.checked;
+        gpuFrame = null;
+    });
     label.append(check, layer.name);
     $("layers").append(label);
 }
@@ -258,6 +318,7 @@ for (const id of [...fields, ...floorFields, ...vortexFields, "floor-enabled", "
         VfxRender.updateFlight(effect, index);
         showFloor(index);
         bounds = VfxRender.bounds(effect);
+        gpuFrame = null;
     });
 }
 $("time").max = effect.duration;
@@ -303,8 +364,25 @@ $("bake").addEventListener("click", () => {
     }, 0));
 });
 
+function drawParticles(camera, view, zoom) {
+    if (gpu && !gpuCanvas.hidden) {
+        const bloom = $("bloom").valueAsNumber;
+        const key = [time, view, zoom, bloom].join(",");
+        try {
+            if (gpuFrame?.key !== key) {
+                gpuFrame = {key, active: gpu.draw(effect, time, camera, visible, bloom)};
+            }
+            return gpuFrame.active;
+        } catch (error) {
+            rendererLost(gpu, "WebGPU could not draw this frame. Using Canvas.");
+            console.warn(error);
+        }
+    }
+    return VfxRender.draw(ctx, effect, time, camera, visible);
+}
 function draw() {
-    const camera = VfxRender.camera(canvas, $("view").value, bounds, Number($("zoom").value));
+    const view = $("view").value, zoom = Number($("zoom").value);
+    const camera = VfxRender.camera(canvas, view, bounds, zoom);
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = "#141b20";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -325,7 +403,7 @@ function draw() {
         ctx.stroke();
         ctx.setLineDash([]);
     }
-    const active = VfxRender.draw(ctx, effect, time, camera, visible);
+    const active = drawParticles(camera, view, zoom);
     $("clock").value = time.toFixed(3) + " s";
     $("count").value = active + " active";
     $("time").value = time;

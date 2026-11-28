@@ -17,6 +17,12 @@ Run these commands from the bundle.
     python tools/vfx_particles.py --preset vortex --out-dir vortex-study
     python tools/vfx_particles.py --recipe effect-edited.json --time 1.42 --emitter spiral-ribbon-1 --out-dir vortex-review
 
+## Inspect bloom in the live preview
+
+Choose **WebGPU** under **Renderer**. Use **Bloom** to see how bright layers glow into the surrounding image. Scrub to the brightest part of the cast and solo each emitter to check its contribution. Use **Canvas** to inspect the rendering used for flipbooks. The recipe, pose samples, and exported PNGs are independent of the preview renderer.
+
+Open straight into WebGPU with `--preview-renderer webgpu --preview-bloom 0.7`. Bloom accepts values from 0 to 2. MCP accepts the same settings as `preview_renderer` and `preview_bloom`. Hardware WebGPU needs a supported browser and graphics driver. The preview returns to Canvas if WebGPU is unavailable or the device is lost.
+
 ## Recipe
 
 The root contains schema_version 1, seed, duration in seconds, and emitters. Each emitter gives name, duration, life as a minimum and maximum, size in world units, and color as two hex colors. Start, burst count, and particles per second are optional.

@@ -338,7 +338,8 @@ const VfxRender = (() => {
         }
         const tile = document.createElement("canvas");
         tile.width = tile.height = size;
-        const tileCtx = tile.getContext("2d");
+        // Readback canvases keep the bake on the CPU in both the editor and headless Chromium.
+        const tileCtx = tile.getContext("2d", {willReadFrequently: true});
         const lens = camera(tile, view, bounds(effect));
         const pivot = lens.project([0, 0, 0]);
         const step = 1 / fps;
@@ -355,7 +356,7 @@ const VfxRender = (() => {
         const atlas = document.createElement("canvas");
         atlas.width = width;
         atlas.height = height;
-        const atlasCtx = atlas.getContext("2d");
+        const atlasCtx = atlas.getContext("2d", {willReadFrequently: true});
         for (const [index, pass] of passes.entries()) {
             const name = "pass-" + String(index + 1).padStart(2, "0") + "-" + pass.blend;
             const visible = effect.recipe.emitters.map((_, i) => pass.indexes.includes(i));
