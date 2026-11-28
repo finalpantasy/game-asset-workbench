@@ -45,3 +45,5 @@ Steps, in order, each into its own new folder: `guide` (render views with ID and
 - Brightness: FF9's field shader multiplies texture by vertex color times 2. Output no `COLOR_0`; if one is needed, 0.5 grey with alpha 1.0. See `references/ff9.md`.
 
 A packaged executable looks for `tools/uv_relayout.py` beside itself before using the source-checkout fallback. `gaw project --json` includes the resolved `relayout_script` path. Blender itself is still required for `relayout`; `pattern` remains built in.
+
+The MCP server exposes guide, register, paint, demo, and round-trip baking. [Texture baking MCP usage](../../../docs/mcp.md#texture-baking)

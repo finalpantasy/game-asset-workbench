@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -14,8 +15,9 @@ from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parent
 VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
-WRITES = {"new_file", "new_dir"}
-FILE_KINDS = {"file", "dir", *WRITES}
+WRITES = {"new_file", "new_dir", "height_output"}
+FILE_KINDS = {"file", "dir", "heightfield", "height_map", *WRITES}
+VIEW_SIDECARS = ("guide.png", "ids.png", "depth.png", "view.json")
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,11 @@ class Field:
     optional: bool = False
 
     def schema(self):
+        if self.kind in {"views", "strings"}:
+            return {"type": "array", "items": {"type": "string"}, "minItems": 1}
+        if self.kind == "named_files":
+            return {"type": "object", "additionalProperties": {"type": "string"}, "minProperties": 1,
+                    "description": "Names mapped to project-relative files"}
         kind = {"bool": "boolean", "int": "integer", "number": "number"}.get(self.kind, "string")
         schema = {"type": kind}
         if self.kind == "int":
@@ -43,6 +50,7 @@ class Tool:
     fields: tuple
     statuses: tuple = (0,)
     json_output: bool = True
+    report_file: str | None = None
 
     def describe(self, name):
         return {
@@ -68,6 +76,22 @@ LOOP = (
 CLIP = (
     Field("clip", "text", "--clip", True), Field("clip_index", "int", "--clip-index", True),
 )
+
+
+def options(kind, *names):
+    return tuple(Field(name.replace("-", "_"), kind, "--" + name, True) for name in names)
+
+
+HEIGHT_OPTIONS = (*options("number", "min", "max", "cell", "sea"), *options("text", "origin"))
+TERRAIN_FOLDER = (Field("heightfield", "heightfield"), Field("output", "new_dir", "--out-dir"))
+BAKE_FOLDER = (Field("model", "file"), Field("output", "new_dir", "--out-dir"))
+BAKE_VIEWS = (Field("views", "views", "--view", True), *options("int", "size"),
+              *options("number", "fill", "time"), *options("text", "clip"), *options("bool", "ortho"))
+BAKE_PAINT = (Field("view_dir", "dir", "--view-dir"), Field("paints", "named_files", "--paint"),
+              *options("number", "reg-scale-tol", "reg-rot-tol", "reg-min-ncc"))
+BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("text", "mask-part"))
+BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
+
 TOOLS = {
     "gaw_texture_mask_check": Tool("Check a painted PNG against its Mark & Fix mask.", "gaw",
                                    ("textures", "check", "--json"), (
@@ -146,7 +170,60 @@ TOOLS = {
                         ("pattern", "--json"), (
         Field("model", "file"), Field("output", "new_dir", "--out-dir"),
         Field("size", "int", "--size", True),
-    )),
+    ), report_file="checks.json"),
+    "gaw_terrain_synth": Tool("Generate a test heightfield. Kinds include island, noise, cone, bumps, trench, and ring.",
+                             "gaw", ("terrain", "synth"), (
+        Field("kind", "text", "--kind"), Field("output", "new_dir", "--out-dir"),
+        *options("int", "nx", "nz", "seed"), *options("number", "cell", "sea"),
+        *options("text", "origin"),
+    ), json_output=False),
+    "gaw_terrain_shade": Tool("Draw a north-up hillshade and optional mask or overlay.", "gaw", ("terrain", "shade"), (
+        Field("heightfield", "heightfield"), Field("output", "new_file", "--out"),
+        Field("mask", "height_map", "--mask", True), Field("overlay", "height_map", "--overlay", True),
+        *HEIGHT_OPTIONS, *options("text", "overlay-mode", "scale"), *options("int", "major"),
+        *options("number", "contour", "azimuth", "altitude", "zfactor"),
+    ), json_output=False),
+    "gaw_terrain_erode": Tool("Erode a heightfield and report whether zero-mask cells stayed fixed.",
+                              "gaw", ("terrain", "erode"), (
+        *TERRAIN_FOLDER, Field("mask", "height_map", "--mask", True), *HEIGHT_OPTIONS,
+        *options("int", "seed", "droplets", "life", "radius", "thermal-iters"),
+        *options("number", "inertia", "capacity", "min-slope", "erode", "deposit", "evaporate",
+                 "gravity", "talus", "thermal-rate"), *options("bool", "png16"),
+    ), report_file="erode-report.json"),
+    "gaw_terrain_artifacts": Tool("Check repeated, straight, and unnaturally even terrain features.",
+                                  "gaw", ("terrain", "artifacts"), (
+        *TERRAIN_FOLDER, *HEIGHT_OPTIONS, *options("int", "window", "min-lag"),
+        *options("number", "periodic-max", "line-min", "line-quantile", "line-smooth", "line-gap",
+                 "beach-h", "shallow-d", "segment", "coast-cv-min", "coast-even-share", "coast-max"),
+    ), (0, 1), report_file="artifacts-report.json"),
+    "gaw_terrain_section": Tool("Measure a profile along a polyline of world X,Z pairs separated by semicolons.",
+                                "gaw", ("terrain", "section"), (
+        *TERRAIN_FOLDER, Field("line", "text", "--line"), *HEIGHT_OPTIONS,
+        *options("number", "cross-step", "half-width", "step", "tol"),
+    ), report_file="section.json"),
+    "gaw_terrain_convert": Tool("Convert between a heightfield pair and a 16-bit height PNG.",
+                                "gaw", ("terrain", "convert"), (
+        Field("heightfield", "heightfield"), Field("output", "height_output", "--out"), *HEIGHT_OPTIONS,
+    ), json_output=False),
+    "gaw_bake_guide": Tool("Export paint guides and sidecars for preset views or custom name=yaw,pitch views.",
+                           "gaw", ("bake", "--step", "guide"), (*BAKE_FOLDER, *BAKE_VIEWS), json_output=False),
+    "gaw_bake_register": Tool("Align painted pictures with saved guide views and report their transforms.",
+                              "gaw", ("bake", "--step", "register"), (*BAKE_FOLDER, *BAKE_PAINT), json_output=False),
+    "gaw_bake_paint": Tool("Project registered paint onto the GLB atlas and verify the resulting texture edit.",
+                           "gaw", ("bake", "--step", "bake"), (
+        *BAKE_FOLDER, *BAKE_PAINT, *BAKE_MASK, *options("int", "pad", "seam-radius"),
+        *options("number", "gate", "grazing-deg", "grazing-full-deg", "sharp-power"),
+        *options("bool", "no-register", "no-seam", "allow-shared", "leak-check"),
+    ), report_file="bake-report.json"),
+    "gaw_bake_demo": Tool("Run GAW's controlled texture-bake demonstration on a model.",
+                          "gaw", ("bake", "--step", "demo"), (
+        *BAKE_FOLDER, *BAKE_VIEWS, *BAKE_PARTS, *options("number", "gate"), *options("int", "pad"),
+    ), report_file="bake-report.json"),
+    "gaw_bake_roundtrip": Tool("Bake stock views onto a pattern layout and measure the reconstruction.",
+                               "gaw", ("bake", "--step", "roundtrip"), (
+        *BAKE_FOLDER, Field("pattern", "file", "--pattern"),
+        *options("int", "size", "up"), *options("number", "fill", "sharp-power"),
+    ), report_file="roundtrip-report.json"),
     "gaw_audio_loop": Tool("Check or discover music loop points and optionally write a seam preview.", "audio",
                            ("loop",), (
         Field("audio", "file"), *LOOP, Field("candidates", "int", "--candidates", True),
@@ -191,11 +268,81 @@ def relative_path(value, kind, root):
         raise ValueError("Path resolves outside the project folder")
     if kind == "dir" and not resolved.is_dir():
         raise ValueError("Directory does not exist")
-    if kind == "file" and not resolved.is_file():
+    if kind in {"file", "heightfield", "height_map"} and not resolved.is_file():
         raise ValueError("File does not exist")
     if kind in WRITES and (local.is_symlink() or resolved.exists() or not resolved.parent.is_dir()):
         raise ValueError("Output must be a new path in an existing project directory")
     return str(resolved)
+
+
+def height_paths(path):
+    for suffix in (".hf.json", ".f32"):
+        if path.name.endswith(suffix):
+            base = path.name.removesuffix(suffix)
+            return path.with_name(base + ".hf.json"), path.with_name(base + ".f32")
+    raise ValueError("Use a .hf.json, .f32, or PNG heightfield")
+
+
+def height_path(value, kind, root):
+    path = Path(relative_path(value, kind, root))
+    if path.suffix.lower() == ".png":
+        return str(path)
+    header, samples = height_paths(path)
+    if kind == "height_output":
+        if path != header:
+            raise ValueError("Choose a new .hf.json or .png output")
+        relative_path(samples.relative_to(root).as_posix(), "new_file", root)
+    else:
+        relative_path(samples.relative_to(root).as_posix(), "file", root)
+        if kind == "heightfield" or header.exists() or header.is_symlink():
+            relative_path(header.relative_to(root).as_posix(), "file", root)
+    return str(path)
+
+
+def file_component(name):
+    device = name.split(".", 1)[0].rstrip().upper() if isinstance(name, str) else ""
+    if (not isinstance(name, str) or not name or name in {".", ".."} or name.startswith("-")
+            or name.endswith((".", " "))
+            or any(character in '/\\:<>"|?*=' or ord(character) < 32 for character in name)
+            or device in {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+            or re.fullmatch(r"(?:COM|LPT)[1-9¹²³]", device)):
+        raise ValueError(f"Unsafe artifact name: {name!r}")
+    return name
+
+
+def view_value(value):
+    if not isinstance(value, str):
+        raise ValueError("Views must be names or name=yaw,pitch")
+    name, delimiter, angles = value.partition("=")
+    file_component(name)
+    if delimiter:
+        try:
+            yaw, pitch = map(float, angles.split(","))
+            if not math.isfinite(yaw) or not math.isfinite(pitch):
+                raise ValueError
+        except ValueError:
+            raise ValueError("Custom views require finite yaw and pitch in name=yaw,pitch") from None
+    return value
+
+
+def repeated_values(item, value, root):
+    if item.kind == "named_files":
+        if not isinstance(value, dict) or not value:
+            raise ValueError(f"{item.name} requires a name-to-file object")
+        if len({name.casefold() for name in value}) != len(value):
+            raise ValueError("Artifact names must be distinct")
+        return [f"{file_component(name)}={relative_path(path, 'file', root)}"
+                for name, path in value.items()]
+    if not isinstance(value, list) or not value:
+        raise ValueError(f"{item.name} requires a nonempty list")
+    if item.kind == "views":
+        views = [view_value(view) for view in value]
+        if len({view.partition("=")[0].casefold() for view in views}) != len(views):
+            raise ValueError("View names must be distinct")
+        return views
+    if any(not isinstance(text, str) or not text or text.startswith("--") for text in value):
+        raise ValueError(f"{item.name} requires text values")
+    return value
 
 
 def argv_values(tool, args, root):
@@ -209,6 +356,10 @@ def argv_values(tool, args, root):
                 continue
             raise ValueError(f"Missing required argument: {item.name}")
         value = args[item.name]
+        if item.kind in {"named_files", "strings", "views"}:
+            for entry in repeated_values(item, value, root):
+                argv.extend([item.flag, entry])
+            continue
         if item.kind == "bool":
             if type(value) is not bool:
                 raise ValueError(f"{item.name} must be boolean")
@@ -216,7 +367,10 @@ def argv_values(tool, args, root):
                 argv.append(item.flag)
             continue
         if item.kind in FILE_KINDS:
-            value = relative_path(value, item.kind, root)
+            if item.kind in {"heightfield", "height_map", "height_output"}:
+                value = height_path(value, item.kind, root)
+            else:
+                value = relative_path(value, item.kind, root)
             if item.kind in WRITES:
                 outputs[item.name] = value
         elif item.kind == "int":
@@ -225,7 +379,7 @@ def argv_values(tool, args, root):
         elif item.kind == "number":
             if type(value) not in (int, float) or not math.isfinite(value):
                 raise ValueError(f"{item.name} must be a finite number")
-        elif not isinstance(value, str) or not value or value.startswith("-"):
+        elif not isinstance(value, str) or not value or value.startswith("--") or (not item.flag and value.startswith("-")):
             raise ValueError(f"{item.name} must be text")
         if item.flag:
             argv.append(item.flag)
@@ -265,6 +419,30 @@ def output_report(stdout, mode, json_output):
         raise ValueError("The tool did not return a JSON report") from exc
 
 
+def bake_inputs(tool, arguments, argv, backend, root):
+    if "paints" in arguments:
+        guide = Path(arguments["view_dir"])
+        for name in arguments["paints"]:
+            for suffix in VIEW_SIDECARS:
+                relative_path((guide / f"{name}-{suffix}").as_posix(), "file", root)
+    if tool.report_file is not None:
+        model = argv[0] if "pattern" not in arguments else argv[argv.index("--pattern") + 1]
+        status, stdout, stderr = run([*backend, "textures", model, "--json"], root)
+        if status != 0:
+            raise ValueError((stderr.strip() or "Could not inspect bake texture names")[-2200:])
+        for image in output_report(stdout, "gaw", True)["images"]:
+            file_component(image["name"].removesuffix(".png"))
+
+
+def call_report(tool, name, stdout, output, arguments):
+    if tool.report_file is not None:
+        return json.loads((output / tool.report_file).read_text(encoding="utf-8"))
+    if name == "gaw_bake_register":
+        return {"views": {view: json.loads((output / f"{view}-registration.json").read_text(encoding="utf-8"))
+                          for view in arguments["paints"]}}
+    return output_report(stdout, tool.backend, tool.json_output)
+
+
 def call(name, arguments, config):
     tool = TOOLS.get(name) if isinstance(name, str) else None
     if tool is None:
@@ -281,6 +459,8 @@ def call(name, arguments, config):
             if config.ffix_library is None:
                 raise ValueError("Set --ffix-library when starting the server")
             argv.extend(["--library", str(config.ffix_library)])
+        if tool.command[0] == "bake":
+            bake_inputs(tool, arguments, argv, backend, config.root)
     elif tool.backend == "blender":
         backend = [executable(config.blender), "-b", "--disable-autoexec", "--python-exit-code", "1",
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]
@@ -294,16 +474,31 @@ def call(name, arguments, config):
                 if any(not path.resolve().is_relative_to(config.root) for path in Path(folder).iterdir()):
                     raise ValueError("An audio folder contains a path outside the project")
             argv.extend(["--fadtk", config.fadtk])
-    status, out, err = run([*backend, *tool.command, *argv], config.root)
+    if tool.command[0] == "bake":
+        # The native bake parser expects the model before any flags.
+        command = ["bake", argv[0], *tool.command[1:], *argv[1:]]
+    else:
+        command = [*tool.command, *argv]
+    status, out, err = run([*backend, *command], config.root)
     if status not in tool.statuses:
         raise ValueError((err.strip() or out.strip() or f"Tool exited with code {status}")[-2200:])
-    if name == "gaw_pattern":
-        report = json.loads((Path(outputs["output"]) / "checks.json").read_text(encoding="utf-8"))
-    else:
-        report = output_report(out, tool.backend, tool.json_output)
+    output = Path(outputs["output"]) if "output" in outputs else None
+    if name == "gaw_terrain_artifacts" and status == 1:
+        if not (output / tool.report_file).is_file() or not (output / "artifacts-overlay.png").is_file():
+            raise ValueError((err.strip() or "Terrain analysis did not finish")[-2200:])
+    report = call_report(tool, name, out, output, arguments)
+    if name == "gaw_terrain_artifacts" and status == 1 and report.get("pass") is not False:
+        raise ValueError((err.strip() or "Terrain analysis did not finish")[-2200:])
     result = {"exit_code": status, "report": report}
+    if tool.report_file == "bake-report.json":
+        result["verification"] = json.loads((output / "FINAL-VERIFICATION.json").read_text(encoding="utf-8"))
     if outputs:
         result["outputs"] = outputs
+    if output is not None and output.is_dir():
+        result["artifacts"] = [path.relative_to(config.root).as_posix()
+                               for path in sorted(output.rglob("*")) if path.is_file()]
+    elif name == "gaw_terrain_convert" and output.suffix.lower() != ".png":
+        result["outputs"]["samples"] = str(height_paths(output)[1])
     return {"content": [{"type": "text", "text": json.dumps(result)}], "structuredContent": result}
 
 

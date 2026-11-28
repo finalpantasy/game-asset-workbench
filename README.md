@@ -91,7 +91,7 @@ Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up,
 | `inventory`, `contact-sheet` | Catalog GLBs and build labeled thumbnail sheets. |
 | `textures`, `clips` | List or extract embedded textures, inspect animation keys, and save a GLB with a selected clip. |
 | `textures check BEFORE.png AFTER.png --mask MASK.png` | Check that a paint edit stays inside a Mark & Fix mask and preserves alpha. |
-| [MCP server](docs/mcp.md) | Use texture, model, audio, and Blender workflows from an MCP client. |
+| [MCP server](docs/mcp.md) | Use texture baking, terrain, model, audio, and Blender workflows from an MCP client. |
 | `sprite-sheet`, `sprite-frames` | Render animation frames to PNG sheets and assemble Godot SpriteFrames resources. |
 | `ffix search`, `ffix field`, `ffix model` | Look up scenes and assets in a [local FFIX reference library](skills/gaw/references/ff9.md). |
 | `lrview`, `smrpg` | Inspect local Lightning Returns texture sets or browse and paint a Super Mario RPG catalog. `smrpg --mcp` serves the catalog over stdio. |

@@ -2,6 +2,8 @@
 
 `gaw terrain` works on heightfields: erode them, find the tells of procedural generation, cut sections, and draw plan views. It runs on one core and is deterministic. The same input and seed give the same bytes. It needs no paid tool. Flags and defaults are in `gaw help` (find `gaw terrain`); this page says when to use each command and in what order.
 
+The MCP server exposes all six terrain commands with project-relative input paths. [Terrain MCP usage](../../../docs/mcp.md#terrain)
+
 ## Format
 
 - `NAME.hf.json`: `{"nx", "nz", "cell", "originX", "originZ", "seaLevel"}`. `seaLevel` is optional. Cell (i, j) sits at world (originX + i * cell, originZ + j * cell).
