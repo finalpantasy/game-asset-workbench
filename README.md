@@ -24,6 +24,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Paint projection bake** (`bake`): project a painted picture onto the texture atlas from a chosen camera, with guide, ID and depth images and a leak check.
 - **Perceptual judge** (`judge`): compare two renders or two GLBs with LDR-FLIP and SSIM, scored per body part. It can store a set of golden views and check new candidates against them.
 - **Face Fit for Blender** moves named head landmarks within a painted mask and saves the result as a shape key. [Set up facial controls](skills/gaw/references/inspect.md#fit-head-landmarks-in-blender).
+- **Audio review** measures a music loop seam, writes a listening preview, and ranks renders for an orchestra listening review. [Review audio with PyMusicLooper and FADtk](docs/audio-review.md).
 - **Hair tool** (`hair`): rebuild hair cards from a flow field with strand-aligned UVs and a strand synthesizer, plus checks across UV seams.
 - **Strap tools** (`shells`, `strap-rebuild`, `strap-sweep`): find loose pieces of a mesh and rebuild a flat belt-strap card as a solid strap.
 - **DXT shipping** (`ship`): write sheets as Memoria raw textures (DXT1, DXT5 or RGBA32 with a full mip chain). In progress, see [Limits](#limits-and-what-is-untested).
