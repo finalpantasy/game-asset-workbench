@@ -93,12 +93,12 @@ BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("te
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
 TOOLS = {
-    "gaw_vfx_particles": Tool("Author and build seeded particle layers from a preset or recipe, with an HTML preview and C# sampler.",
+    "gaw_vfx_particles": Tool("Build seeded particle layers from a recipe or the sparks, aura, burst, cast, or vortex preset. Includes an HTML editor and C# sampler.",
                               "vfx", (), (
         Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
         Field("output", "new_dir", "--out-dir"), *options("number", "time"), *options("text", "emitter"),
     ), report_file="vfx-report.json"),
-    "gaw_vfx_flipbook": Tool("Bake a particle recipe into transparent sprite sheets with frame timing and a shared pivot.",
+    "gaw_vfx_flipbook": Tool("Bake transparent particle sprite sheets with frame timing and a shared pivot. Views: xy, zy, xz, or 3q (three-quarter).",
                              "flipbook", (), (
         Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
         Field("output", "new_dir", "--out-dir"), *options("int", "fps", "size", "columns"),

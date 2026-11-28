@@ -90,7 +90,8 @@ def floor_segments(particle, floor):
     return flight, contacts
 
 
-def position_at(particle, age):
+def position_at(particle, age, vortex=None):
+    whole_age = age
     origin, velocity = particle["origin"], particle["velocity"]
     gravity = particle["gravity"]
     for segment in reversed(particle.get("flight", ())):
@@ -99,4 +100,30 @@ def position_at(particle, age):
             gravity = [gravity[0], segment["gravity_y"], gravity[2]]
             age -= segment["age"]
             break
-    return position(origin, velocity, gravity, particle["drag"], age)
+    result = position(origin, velocity, gravity, particle["drag"], age)
+    if not vortex or not vortex["turns"]:
+        return result
+    decay = vortex["decay"]
+    travel = -math.expm1(-decay * whole_age) / decay if decay else whole_age
+    radians = math.tau * vortex["turns"] * travel
+    cx, cz = vortex["center"]
+    dx, dz = result[0] - cx, result[2] - cz
+    cosine, sine = math.cos(radians), math.sin(radians)
+    return [cx + dx * cosine - dz * sine, result[1], cz + dx * sine + dz * cosine]
+
+
+def curve_at(keys, progress, fallback):
+    if not keys:
+        return fallback
+    for (left, a), (right, b) in zip(keys, keys[1:]):
+        if progress <= right:
+            return a + (b - a) * (progress - left) / (right - left)
+    return keys[-1][1]
+
+
+def appearance_at(particle, age, layer):
+    progress = min(1, max(0, age / particle["life"]))
+    envelope = layer.get("envelope", {})
+    size = particle["size"] * curve_at(envelope.get("size"), progress, 1)
+    opacity = curve_at(envelope.get("opacity"), progress, (1 - progress) ** 2)
+    return size, opacity

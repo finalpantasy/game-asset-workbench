@@ -7,15 +7,15 @@ description: Author seeded spell particles, moving trails, auras, and impact bur
 
 Use the stock cast and approved revision at the battle camera before tuning an FFIX spell. Mark the release, hit, and end of the effect. Pick one visible change and keep the battle timing, targets, damage or healing, and sound cues as reference checks.
 
-1. Start with gaw_vfx_particles over MCP, or run the tool from the GAW bundle with Python 3.10 or later. Choose sparks for a moving caster, aura for a sustained layer, burst for an impact, or cast for a moving emitter and target burst.
-2. Open preview.html. Scrub to the moment you want to revise. Open a stock capture beside the preview and set the offset to line up the release. Solo an emitter using the layer checkboxes. Edit gravity, drag, shape, trail length, size, colors, or blend and download the revised recipe. Use a fixed seed while comparing two edits.
+1. Start with `gaw_vfx_particles` over MCP or run the tool from the GAW bundle with Python 3.10 or later. Choose `sparks` for a moving caster, `aura` for a sustained layer, `burst` for an impact, `cast` for a moving emitter and target burst, or `vortex` for a full spell with spiral ribbons and shockwaves.
+2. Open `preview.html` and scrub to the cue you want to revise. Use the layer checkboxes to isolate the silhouette of each ribbon, the ground ring, or the luminous core. Tune **Turns/sec**, **Spin decay**, and **Trail seconds** to set the direction, slowdown, and length of the ribbons. Change **Lifetime curve** to control when a layer swells and fades. Check all layers together at battle-camera scale and download the revised recipe. Keep the seed fixed between revisions.
 3. Edit effect.json to change emission timing, rate, lifetime, or the emitter path. Build into a new output folder. Check the peak active count. Then play the effect at the intended camera distance and pause at the end to see whether any particles outlast the cue.
 4. Integrate GawParticles.cs or particles.json into your own renderer. On FFIX, put new visuals on the existing effect cues. Capture stock and candidate on the same target setup and compare them before promoting a revision.
 
-Example commands from the bundle:
+Run these commands from the bundle.
 
-    python tools/vfx_particles.py --preset cast --out-dir thunder-study
-    python tools/vfx_particles.py --recipe effect-edited.json --time 0.82 --emitter impact-sparks --out-dir thunder-review
+    python tools/vfx_particles.py --preset vortex --out-dir vortex-study
+    python tools/vfx_particles.py --recipe effect-edited.json --time 1.42 --emitter spiral-ribbon-1 --out-dir vortex-review
 
 ## Recipe
 
@@ -24,7 +24,9 @@ The root contains schema_version 1, seed, duration in seconds, and emitters. Eac
 - Use position for a fixed emitter or track keys of [relative time, X, Y, Z]. The first key is at zero and the last matches the emission duration. Position and velocity at birth come from the interpolated track.
 - Set inherit_motion to 0 for a static spray or toward 1 for particles that carry the caster's motion. Particles remain in world space after birth. A track reversal affects new births.
 - Use velocity for a directed launch, speed for a randomized radial speed range, and radius for initial spread. Gravity and drag act on each particle after birth.
-- Use spark for a streak or glow for a soft card, with add or alpha blending. Set trail in seconds for streaks. Layer dimmer glows under sharper particles and check that the action stays readable.
+- Use `spark` for a streak, `glow` for a soft card, `ribbon` for a curved and tapered trail, or `ring` for a horizontal shockwave. Set `trail` in seconds for sparks and ribbons. Set `blend` to `add` or `alpha`. Reduce the opacity of overlapping additive layers if you lose their colors.
+- Set `vortex` to `{"center": [0, 0], "turns": 0.7, "decay": 0.5}` to rotate the flight path around the vertical axis at the given world X and Z. `turns` is the initial signed speed in turns per second. `decay` controls how quickly that spin falls off. Zero decay keeps the spin constant.
+- Set `envelope` to `{"size": [[0, 0.1], [0.4, 1], [1, 1.3]], "opacity": [[0, 0], [0.15, 0.6], [1, 0]]}` to grow and fade a ring. Each channel takes 2 to 16 linearly interpolated keys with strictly increasing ages from 0 to 1. Size multiplies the emitter size and accepts values from 0 to 4. Opacity accepts values from 0 to 1. Either channel can be omitted. The editor offers curve presets and can restore the recipe's original curve.
 
 The preview draws the particle recipe, including its gravity and drag. Engine rendering still needs your material and renderer. GawParticles.TrySample returns layer index, position, size, lifetime progress, and opacity from the same births. Layer colors and blending are in particles.json. The optional time report lets an MCP client check the same pose numerically.
 
@@ -39,9 +41,9 @@ Flipbooks and the generated C# sampler retain the same motion. The MCP build rep
 
 ## Export a flipbook
 
-Choose Front, Side, or Top in the browser. Open **Flipbook export**, then set the frame rate, tile size, and columns. The ZIP includes the edited recipe, transparent PNGs, and timed manifests. Export fits the full effect and keeps the world origin at the same pixel in each tile. It includes every emitter, including layers hidden for inspection.
+Choose Front (`xy`), Side (`zy`), Top (`xz`), or Three-quarter (`3q`) in the browser. Three-quarter shows the height of the ribbons and the spread of the ground rings. Open **Flipbook export**, then set the frame rate, tile size, and columns. The ZIP includes the edited recipe, transparent PNGs, and timed manifests. Export fits the full effect and keeps the world origin at the same pixel in each tile. It includes every emitter, including layers hidden for inspection.
 
-    python tools/vfx_flipbook.py --recipe effect.json --fps 24 --size 192 --columns 8 --out-dir effect-flipbook
+    python tools/vfx_flipbook.py --recipe vortex-study/effect.json --view 3q --fps 24 --size 192 --columns 8 --out-dir effect-flipbook
     gaw sprite-frames effect-flipbook/pass-01-add.json --out effect-flipbook/particles.tres
 
 The command and MCP tool use installed Chromium, Chrome, or Edge. Set GAW_CHROMIUM to the browser executable if it lives outside the standard locations. Each manifest also works with gaw_sprite_frames. For mixed blends, play the sheets together in flipbook.json order. Use an additive material for add sheets and a straight-alpha material for alpha sheets. Position the sprite with pivot_pixels as its origin.

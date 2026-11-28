@@ -60,11 +60,13 @@ Pass an optional `strokes` path to a Paint and Clone recipe at the full scene si
 
 ## Particle Workshop
 
-Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, or `cast`) or a project-relative `recipe`, plus a new `output` directory. Optional `time` reports the first 32 active particle positions at that time in seconds. Set `emitter` to sample a named layer. The bundle contains the editable recipe, baked particle births, a browser editor, a C# sampler, and a report with total and peak active particles. [Authoring workflow and recipe fields](../skills/gaw-vfx/SKILL.md)
+Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, `cast`, or `vortex`) or a project-relative `recipe`, plus a new `output` directory. Optional `time` reports position, size, and opacity for up to 32 active particles at that time in seconds. Set `emitter` to sample a named layer. The bundle contains the editable recipe, baked particle births, a browser editor, a C# sampler, and a report with total and peak active particles. [Authoring workflow and recipe fields](../skills/gaw-vfx/SKILL.md)
+
+The `vortex` preset layers tapered ribbons, glows, embers, and shockwave rings. Recipes can use `ribbon` and `ring` styles, `vortex` for signed spin around a world-space center, and `envelope` for size and opacity over normalized particle age. [Recipe fields](../skills/gaw-vfx/SKILL.md#recipe)
 
 An emitter can opt into floor impacts with height, restitution, and friction. The particle data includes the timed flight segments, and the report counts impacts. [Floor controls](../skills/gaw-vfx/SKILL.md#add-floor-contacts)
 
-Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, or `xz`. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
+Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, `xz`, or `3q` for three-quarter. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
 
 ### FFIX Capture Review
 
