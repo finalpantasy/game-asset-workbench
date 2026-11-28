@@ -48,3 +48,34 @@ Kinds: `mark` (point at a problem) and `fix my edit` (the request carries the or
 - A scripted run prints the request prompt instead of copying it.
 - Save as in the window runs `judge` and takes minutes; wait for it before the screenshot.
 - Open edges and cracks are found on the welded model. A break that is a texture seam, or a gap only a posed model opens, does not show; use the Depth overlay, the Look tool and a saved posed view.
+## Shape recipes
+
+In **Mark & Fix → Shape recipe**, load a recipe to apply it to the current shape. Undo reverses the import in one step. Marked regions and locked areas still constrain the brush. **Save recipe** exports the current vertex edits for replay on the original GLB.
+
+```powershell
+gaw sculpt model.glb sculpt.json --out-dir shape-review
+```
+
+The export contains `edited.glb`, `sculpt.json`, and `shape-report.json`. The report counts moved welded groups, affected triangles, near-collapses, and normal direction changes over 90 degrees. Readback verifies original binary data and metadata outside the changed position and normal references.
+
+```json
+{
+  "schema_version": 1,
+  "steps": [
+    {
+      "kind": "brush",
+      "center": [0.12, 1.33, 0.08],
+      "radius": 0.06,
+      "meshes": [0],
+      "mirror": false,
+      "brush": {"mode": "grab", "offset": [0.0, 0.01, 0.02]}
+    }
+  ]
+}
+```
+
+Brush coordinates use bind-pose model units. `meshes` uses GAW's zero-based primitive order as listed by `gaw report`. With a mesh scope, a weld group shared with a primitive outside the scope stays locked. Omit the scope to consider all primitives within reach. Smooth, Inflate, Deflate, and Flatten take `strength` from 0 to 1 in place of `offset`.
+
+Desktop exports use a `vertices` step. Each change carries an anchor `[mesh, vertex]` with an exact expected `from` and destination `to` for that weld group. Replay verifies the starting position before moving it.
+
+Call `gaw_sculpt` over MCP to run the same replay. In a Mark & Fix script, use `load-sculpt PATH` and `save-sculpt PATH` to exchange recipes with the desktop.

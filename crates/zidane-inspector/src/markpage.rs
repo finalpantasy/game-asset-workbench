@@ -157,6 +157,7 @@ enum Work {
     Glb(Result<PathBuf, String>),
     Progress(String),
     Checks(CheckResult),
+    Shape { doc_key: usize, before: Vec<V3>, limit: Vec<f32>, result: Result<(Vec<V3>, crate::sculptrecipe::ShapeStats), String> },
 }
 
 struct ViewBuf {
@@ -664,6 +665,29 @@ impl App {
     fn mark_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, d: &Arc<Doc>) {
         let m = &mut self.mark;
         let topo = m.topo.clone();
+        let (moved, mx) = topo.as_ref().map(|t| edit::moved(t, &m.gpos)).unwrap_or((0, 0.0));
+        if let Some((msg, ok)) = &m.message {
+            ui.label(RichText::new(msg).size(12.5).color(if *ok { theme::WEAK } else { theme::RED }));
+            ui.add_space(6.0);
+        }
+        theme::card(ui, "Shape recipe", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let ready = m.busy.is_none() && m.drag.is_none();
+                if ui.add_enabled(topo.is_some() && ready, egui::Button::new("Load recipe…")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().add_filter("Sculpt recipe", &["json"]).pick_file() {
+                        m.load_sculpt(ctx, path);
+                    }
+                }
+                if ui.add_enabled(moved != 0 && ready, egui::Button::new("Save recipe…")).clicked() {
+                    if let Some(path) = rfd::FileDialog::new().set_file_name("sculpt.json").add_filter("Sculpt recipe", &["json"]).save_file() {
+                        if let Some(topo) = &topo {
+                            m.save_sculpt(topo, &path);
+                        }
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
         theme::card(ui, "Brush", |ui| {
             ui.add(egui::Slider::new(&mut m.radius, 3.0..=220.0).text("size (px)").logarithmic(true)).on_hover_text("Brush size on screen. [ and ] change it.");
             ui.add(egui::Slider::new(&mut m.strength, 0.02..=1.0).text("strength")).on_hover_text("How much one stroke does");
@@ -760,7 +784,6 @@ impl App {
         });
         ui.add_space(8.0);
         theme::card(ui, "Your edit", |ui| {
-            let (moved, mx) = topo.as_ref().map(|t| edit::moved(t, &m.gpos)).unwrap_or((0, 0.0));
             let h = topo.as_ref().map(|t| t.height).unwrap_or(1.0);
             ui.label(RichText::new(if moved == 0 { "Shape unchanged".to_owned() } else { format!("{} places moved, up to {:.1}% of his height", theme::num(moved), mx / h * 100.0) }).color(theme::WEAK).size(12.5));
             ui.label(RichText::new(if m.painted { "Texture painted" } else { "Texture unchanged" }).color(theme::WEAK).size(12.5));
@@ -805,10 +828,6 @@ impl App {
                 }
             }
         });
-        if let Some((msg, ok)) = &m.message {
-            ui.add_space(6.0);
-            ui.label(RichText::new(msg).size(12.5).color(if *ok { theme::WEAK } else { theme::RED }));
-        }
         ui.add_space(8.0);
         theme::card(ui, "Pose", |ui| {
             let mut sel = m.clip.clone();
@@ -2055,6 +2074,37 @@ impl Mark {
         while let Ok(w) = rx.try_recv() {
             match w {
                 Work::Progress(s) => self.busy = Some(s),
+                Work::Shape { doc_key, before, limit, result } => {
+                    self.busy = None;
+                    done = true;
+                    if doc_key != self.doc_key || before != self.gpos || self.drag.is_some()
+                        || self.topo.as_ref().is_none_or(|topo| self.allow(topo) != limit)
+                    {
+                        self.say("The model or its editable area changed while the recipe ran. Load the recipe again.".into(), false);
+                        continue;
+                    }
+                    match result {
+                        Ok((positions, shape)) => {
+                            self.gpos = positions;
+                            self.push_undo(Snap { what: "shape recipe".into(), sel: None, gpos: Some(before), tex: None });
+                            self.pos_ver += 1;
+                            self.pose_key = None;
+                            self.checks = None;
+                            let message = format!("Shape recipe moved {} welded groups · {} collapsed · {} facing changes",
+                                shape.moved_groups, shape.collapsed_triangles, shape.reversed_triangles);
+                            if self.scripted {
+                                println!("{message}");
+                            }
+                            self.say(message, shape.collapsed_triangles == 0 && shape.reversed_triangles == 0);
+                        }
+                        Err(error) => {
+                            if self.scripted {
+                                println!("shape recipe error: {error}");
+                            }
+                            self.say(error, false);
+                        }
+                    }
+                }
                 Work::Request(r) => {
                     self.busy = None;
                     done = true;
@@ -2110,6 +2160,42 @@ impl Mark {
             self.work_rx = Some(rx);
         }
         ctx.request_repaint();
+    }
+
+    fn load_sculpt(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let Some(topo) = self.topo.clone() else { return };
+        if self.busy.is_some() || self.drag.is_some() {
+            return;
+        }
+        let before = self.gpos.clone();
+        let limit = self.allow(&topo);
+        let doc_key = self.doc_key;
+        let (tx, rx) = channel();
+        self.work_rx = Some(rx);
+        self.busy = Some("Replaying the shape recipe".into());
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::sculptrecipe::Recipe::open(&path)
+                .and_then(|recipe| recipe.apply(&topo, &before, &limit))
+                .map(|positions| {
+                    let shape = crate::sculptrecipe::ShapeStats::measure(&topo, &before, &positions);
+                    (positions, shape)
+                });
+            let _ = tx.send(Work::Shape { doc_key, before, limit, result });
+            ctx.request_repaint();
+        });
+    }
+
+    fn save_sculpt(&mut self, topo: &Topo, path: &std::path::Path) {
+        match crate::sculptrecipe::Recipe::save_vertices(path, topo, &self.gpos) {
+            Ok(()) => {
+                if self.scripted {
+                    println!("saved shape recipe {}", path.display());
+                }
+                self.say("Shape recipe saved".into(), true);
+            }
+            Err(error) => self.say(error, false),
+        }
     }
 
     fn req_input(&self, d: &Arc<Doc>, parts: Option<Arc<Parts>>, cam: &Camera, kind: &'static str) -> Option<ReqInput> {
@@ -2403,6 +2489,8 @@ impl Mark {
             "save-request" => self.save_request(ctx, d, self.parts.clone(), cam, false),
             "fix-request" => self.save_request(ctx, d, self.parts.clone(), cam, true),
             "save-glb" => self.save_glb(ctx, d, PathBuf::from(rest)),
+            "load-sculpt" => self.load_sculpt(ctx, PathBuf::from(rest)),
+            "save-sculpt" => self.save_sculpt(topo, std::path::Path::new(&rest)),
             "print" => {
                 let (n, mx) = edit::moved(topo, &self.gpos);
                 println!(

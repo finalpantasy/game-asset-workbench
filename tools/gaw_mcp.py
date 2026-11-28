@@ -162,6 +162,9 @@ TOOLS = {
         Field("yaw", "number", "--yaw", True), Field("size", "int", "--size", True),
         Field("model_only", "bool", "--model-only", True), *CLIP,
     ), json_output=False),
+    "gaw_sculpt": Tool("Replay a localized shape recipe on a GLB and verify non-shape data.", "gaw", ("sculpt",), (
+        Field("model", "file"), Field("recipe", "file"), Field("output", "new_dir", "--out-dir"),
+    ), report_file="shape-report.json"),
     "gaw_request": Tool("Read a saved Mark & Fix request JSON.", "gaw", ("requests", "show", "--json"), (
         Field("request", "file"),
     )),

@@ -33,6 +33,7 @@ mod terraincmd;
 mod charrefs;
 mod scenepatch;
 mod texturepaint;
+mod sculptrecipe;
 mod characterlayers;
 mod characterscene;
 mod smrpg;
@@ -270,7 +271,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ "requests") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "views") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "fbx") => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ ("weights" | "deform-check" | "deform")) => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("weights" | "deform-check" | "deform" | "sculpt")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("smrpg" | "ffix" | "inventory" | "contact-sheet" | "textures" | "clips" | "sprite-sheet" | "sprite-frames")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("terrain" | "character-references" | "character-scene" | "character-layer-check" | "scene-patch")) => (c.to_owned(), all[1..].to_vec()),
         // A word that is not a file is a mistyped command: say so instead of opening the window.
@@ -298,6 +299,7 @@ fn main() -> std::process::ExitCode {
         println!("{}", charrefs::USAGE);
         println!("{}", scenepatch::USAGE);
         println!("{}", characterlayers::USAGE);
+        println!("{}", sculptrecipe::USAGE);
         println!("{}", characterscene::USAGE);
         println!("{}", smrpg::USAGE);
         println!("{}", ffixcmd::USAGE);
@@ -356,6 +358,7 @@ fn main() -> std::process::ExitCode {
         "character-references" => charrefs::run(&args),
         "scene-patch" => scenepatch::run(&args),
         "character-scene" => characterscene::run(&args),
+        "sculpt" => sculptrecipe::run(&args),
         "character-layer-check" => characterlayers::run(&args),
         "smrpg" => smrpg::run(&args),
         "ffix" => ffixcmd::run(&args),
@@ -394,6 +397,7 @@ fn main() -> std::process::ExitCode {
             println!("{}", charrefs::USAGE);
             println!("{}", scenepatch::USAGE);
             println!("{}", characterlayers::USAGE);
+            println!("{}", sculptrecipe::USAGE);
             println!("{}", characterscene::USAGE);
             println!("{}", smrpg::USAGE);
             println!("{}", ffixcmd::USAGE);
