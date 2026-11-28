@@ -31,7 +31,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Verify native tests and paint commands
-        run: cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage
+        run: cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage --test save_safety
 
       - name: Package
         id: package

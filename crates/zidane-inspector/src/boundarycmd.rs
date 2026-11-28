@@ -404,8 +404,11 @@ fn protect(l: &Loaded, pose: &[Vec<[f32; 3]>], c: [f32; 3], views: &[(String, f3
 pub fn fix_cmd(args: &Args) -> Result<(), String> {
     let path = files(args).into_iter().next().ok_or("paint-fix needs FILE.glb")?;
     let out = PathBuf::from(args.opt("--out").ok_or("paint-fix needs --out NEW.glb")?);
-    if out == path {
-        return Err("--out must differ from the source".into());
+    let base = out.with_extension("");
+    let sp = PathBuf::from(format!("{}.sheet.png", base.display()));
+    let jp = PathBuf::from(format!("{}.json", base.display()));
+    for path in [&out, &sp, &jp] {
+        crate::output::check_new(path)?;
     }
     let op = args.opt("--op").ok_or("paint-fix needs --op marks|edge|seams|pad")?.to_owned();
     let l = load(&path)?;
@@ -539,7 +542,7 @@ pub fn fix_cmd(args: &Args) -> Result<(), String> {
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("bad image size")?.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     let sw = wb_core::swap::swap(&l.model, &l.model.images[image].name, &png.into_inner())?;
-    std::fs::write(&out, &sw.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::output::write_new(&out, sw.bytes.as_slice(), sw.bytes.len() as u64)?;
     println!("check: only image {} changed (other buffer views and JSON verified by swap)", sw.image);
     // After: render the same views, compare, and check overlap pixels and crossing order.
     let l2 = load(&out)?;
@@ -586,12 +589,10 @@ pub fn fix_cmd(args: &Args) -> Result<(), String> {
         text(&mut sheet, 8, th as i64 + (r * (size + 4)) as i64 + 8, s, [230, 230, 230]);
     }
     text(&mut sheet, 8, th as i64 + 2 * (size + 4) as i64 + 34, "overlap (green)", [80, 255, 80]);
-    let base = out.with_extension("");
-    let sp = PathBuf::from(format!("{}.sheet.png", base.display()));
-    sheet.save(&sp).map_err(|e| e.to_string())?;
-    let jp = PathBuf::from(format!("{}.json", base.display()));
-    std::fs::write(&jp, serde_json::to_string_pretty(&json!({"source": path.display().to_string(), "op": op, "uv_rect": rect, "texels_changed": changed,
-        "protected_texels": protected.len(), "detail": detail, "views": per_view})).unwrap()).map_err(|e| e.to_string())?;
+    crate::output::create_new(&sp, |file| sheet.write_to(file, image::ImageFormat::Png).map_err(|e| e.to_string()))?;
+    let report = serde_json::to_vec_pretty(&json!({"source": path.display().to_string(), "op": op, "uv_rect": rect, "texels_changed": changed,
+        "protected_texels": protected.len(), "detail": detail, "views": per_view})).map_err(|e| e.to_string())?;
+    crate::output::write_new(&jp, report.as_slice(), report.len() as u64)?;
     println!("wrote {} ({} bytes)\nwrote {}\nwrote {}", out.display(), sw.bytes.len(), sp.display(), jp.display());
     Ok(())
 }
