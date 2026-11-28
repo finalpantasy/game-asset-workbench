@@ -370,10 +370,14 @@ def runtime_source(effect, namespace="GawVfx"):
     return output
 
 
-def write_bundle(recipe, output, time, emitter, preview, unity_mesh=False, csharp_id=None):
+def runtime_namespace(csharp_id):
     if csharp_id is not None and not re.fullmatch(r"[A-Za-z0-9_]{1,48}", csharp_id):
         raise ValueError("C# ID must be 1–48 letters, digits, or underscores")
-    namespace = "GawVfx" if csharp_id is None else "GawVfx.Effect_" + csharp_id
+    return "GawVfx" if csharp_id is None else "GawVfx.Effect_" + csharp_id
+
+
+def write_bundle(recipe, output, time, emitter, preview, unity_mesh=False, csharp_id=None):
+    namespace = runtime_namespace(csharp_id)
     effect = compile_effect(recipe)
     report = review(effect, time, emitter)
     report["preview"] = preview

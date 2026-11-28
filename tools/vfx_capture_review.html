@@ -22,6 +22,10 @@ label { display: inline-flex; align-items: center; gap: 8px; }
 #time { flex: 1 1 180px; accent-color: var(--accent); }
 output,.caption { font-variant-numeric: tabular-nums; color: var(--muted); }
 #comparison { margin: 8px 0 0; color: var(--muted); }
+#fit { margin-top: 14px; }
+#fit p { margin: 8px 0; }
+#fit-plot { display: block; width: 100%; height: 84px; background: #101518; margin: 10px 0; }
+#fit-tick { flex: 1 1 160px; accent-color: var(--accent); }
 #takes { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,440px),1fr)); gap: 14px; }
 article { overflow: hidden; }
 article header { margin: 0; padding: 10px 12px; }
@@ -52,6 +56,18 @@ ul { margin: 8px 0 0; padding-left: 19px; }
     <p id="comparison"></p>
 </section>
 <main id="takes"></main>
+<section class="timeline" id="fit" aria-labelledby="fit-heading" hidden>
+    <h2 id="fit-heading">Particle timing fit</h2>
+    <p id="fit-window"></p>
+    <canvas id="fit-plot" width="1000" height="84" aria-label="Active particle count over the stock cue window"></canvas>
+    <div class="transport">
+        <label for="fit-tick">Inspect tick</label>
+        <input id="fit-tick" type="range" step="1">
+        <output id="fit-reading" for="fit-tick"></output>
+    </div>
+    <p class="caption" id="fit-frame"></p>
+    <button id="fit-download">Download C# timing</button>
+</section>
 <template id="take-template">
     <article>
         <header>
@@ -68,6 +84,7 @@ ul { margin: 8px 0 0; padding-left: 19px; }
     </article>
 </template>
 <script id="capture-data" type="application/json"><!-- CAPTURE_DATA --></script>
+<script id="cue-clock" type="application/json"><!-- CUE_CLOCK --></script>
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
@@ -161,6 +178,55 @@ function setupTake(take, index) {
 
 const players = report.takes.map(setupTake);
 
+function setupFit(fit) {
+    const stock = report.takes[0];
+    const tick = $("fit-tick"), canvas = $("fit-plot");
+    const ctx = canvas.getContext("2d");
+    const peak = Math.max(1, ...fit.active_by_tick);
+    tick.min = fit.start_tick;
+    tick.max = fit.end_tick_exclusive;
+    tick.value = tick.min;
+    $("fit-window").textContent = names[fit.start_cue] + " → " + names[fit.end_cue] +
+        " · " + fit.stock_window_seconds.toFixed(3) + " s at " + fit.battle_ticks_per_second +
+        " ticks/s · " + fit.playback_rate.toFixed(3) + "× playback";
+    function inspect(seek) {
+        const elapsed = tick.valueAsNumber - fit.start_tick;
+        const frames = fit.stock_frames_by_tick;
+        const frame = frames[elapsed];
+        $("fit-reading").value = "Tick " + tick.value + " · " + fit.active_by_tick[elapsed] + " active · " +
+            (elapsed * fit.sampler_seconds_per_tick).toFixed(3) + " s in recipe";
+        $("fit-frame").textContent = frame === null ? "No stock frame was captured at this tick." : "Stock frame " + frame;
+        if (seek && frame !== null) move(frame / stock.video_fps - cueOffset(stock));
+        if (!ctx) return;
+        const {width, height} = canvas;
+        const x = i => 1 + i * (width - 2) / fit.tick_span;
+        ctx.clearRect(0, 0, width, height);
+        ctx.beginPath();
+        for (const [i, count] of fit.active_by_tick.entries()) {
+            const y = height - 4 - (height - 8) * count / peak;
+            if (i === 0) ctx.moveTo(x(i), y);
+            else ctx.lineTo(x(i), y);
+        }
+        ctx.strokeStyle = "#8cd6c2";
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.fillStyle = "#eef8fa";
+        ctx.fillRect(x(elapsed) - 1, 0, 2, height);
+    }
+    tick.addEventListener("input", () => inspect(true));
+    $("fit-download").addEventListener("click", () => {
+        const source = JSON.parse($("cue-clock").textContent);
+        const url = URL.createObjectURL(new Blob([source], {type: "text/plain"}));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "GawCueTiming.cs";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+    $("fit").hidden = false;
+    inspect(false);
+}
+
 function align() {
     slider.min = -Math.max(...report.takes.map(cueOffset));
     slider.max = Math.max(...report.takes.map(take => take.video_seconds - cueOffset(take)));
@@ -227,6 +293,7 @@ function animate(now) {
     requestAnimationFrame(animate);
 }
 align();
+if (report.cue_fit) setupFit(report.cue_fit);
 requestAnimationFrame(animate);
 </script>
 </html>

@@ -759,6 +759,54 @@ process.stdout.write(JSON.stringify(effect));
             self.assertTrue(replies[2]["result"]["isError"])
             self.assertFalse((root / "invalid").exists())
 
+    def test_vfx_cue_fit_uses_native_ticks_and_seeded_particle_deaths(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            stock = root / "stock"
+            stock.mkdir()
+            def write_frames(ticks):
+                rows = ["frame,seconds,native_tick,primary_hp,primary_status"]
+                rows.extend(f"{i},{i / 60:.6f},{tick},10,{int(i >= 2)}" for i, tick in enumerate(ticks))
+                (stock / "frames.csv").write_text("\n".join(rows), encoding="utf-8")
+
+            write_frames([-999, 1, 4, 4, 6, 8, 8, -999])
+            (stock / "complete.txt").write_text("Captured 8 native camera frames.\n", encoding="utf-8")
+            (stock / "capture.json").write_text('{"captureFPS": 60, "gameTPS": 15}', encoding="utf-8")
+            recipe = {"schema_version": 1, "seed": 8, "duration": 3, "emitters": [
+                {"name": "Open", "duration": 0, "burst": 2, "life": [1, 1], "size": .1,
+                 "color": ["#ffffff", "#ffffff"]},
+                {"name": "Close", "start": 1, "duration": 0, "burst": 1, "life": [1, 1], "size": .1,
+                 "color": ["#ffffff", "#ffffff"]},
+            ]}
+            (root / "effect.json").write_text(json.dumps(recipe), encoding="utf-8")
+            fit = dict(stock="stock", recipe="effect.json", fit_start="status_change", csharp_id="Ward")
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_capture_review", **fit, output="review"),
+                call(2, "gaw_vfx_capture_review", **fit, fit_end="effect_start", output="backward"),
+            ])
+            reply = replies[1]["result"]
+            self.assertFalse(reply.get("isError"), reply)
+            data = reply["structuredContent"]["report"]["cue_fit"]
+            self.assertEqual(data["tick_rate_source"], "gameTPS")
+            self.assertEqual((data["start_tick"], data["end_tick_exclusive"]), (4, 8))
+            self.assertEqual(data["stock_window_seconds"], 4 / 15)
+            self.assertEqual(data["playback_rate"], 7.5)
+            self.assertEqual(data["last_particle_death_seconds"], 2)
+            self.assertEqual(data["active_by_tick"], [2, 2, 1, 1, 0])
+            self.assertEqual(data["stock_frames_by_tick"], [2, None, 4, None, 6])
+            self.assertIn("review/GawCueTiming.cs", reply["structuredContent"]["artifacts"])
+            clock = (root / "review/GawCueTiming.cs").read_text(encoding="utf-8")
+            self.assertIn("namespace GawVfx.Effect_Ward", clock)
+            self.assertIn("SecondsPerTick = 0.5", clock)
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertFalse((root / "backward").exists())
+
+            write_frames([-999, 1, 4, 6, 1, 8, 8, -999])
+            result = self.exchange(root, [call(3, "gaw_vfx_capture_review", **fit, output="reset")])[3]["result"]
+            self.assertTrue(result["isError"])
+            self.assertIn("Native ticks reset", result["content"][0]["text"])
+            self.assertFalse((root / "reset").exists())
+
     def test_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

@@ -107,10 +107,11 @@ TOOLS = {
         Field("output", "new_dir", "--out-dir"), *options("int", "fps", "size", "columns"),
         *options("text", "view"),
     ), report_file="flipbook.json"),
-    "gaw_vfx_capture_review": Tool("Index native FFIX capture cues and compare stock and candidate takes.",
+    "gaw_vfx_capture_review": Tool("Compare native FFIX captures or fit a particle recipe to a stock cue window.",
                                    "capture", (), (
         Field("stock", "dir", "--stock"), Field("candidate", "dir", "--candidate", True),
         Field("output", "new_dir", "--out-dir"), *options("text", "cue"), *options("bool", "encode-video"),
+        Field("recipe", "file", "--recipe", True), *options("text", "fit-start", "fit-end", "csharp-id"),
     ), report_file="capture-review.json"),
     "gaw_scene_patch": Tool("Fit and color-match a masked PNG replacement, replay paint or clone touchups, and map residual purple drift.",
                             "gaw", ("scene-patch",), (

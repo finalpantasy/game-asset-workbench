@@ -24,7 +24,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Terrain review** opens a heightfield and shows its hillshade, artifact overlay, and check results. [Terrain tools](skills/gaw/references/terrain.md).
 - **Scene Patch** fits and color-matches replacement PNGs, cleans transparent fringes and purple casts, and supports masked Paint and Clone touchups. [Scene Patch workflow](skills/gaw/references/scene-patch.md)
 - **Particle Workshop** lets you author sparks, auras, curved ribbons, and shockwaves with editable physics, lifetime curves, C# export, and transparent flipbooks. [VFX authoring skill](skills/gaw-vfx/SKILL.md)
-- **FFIX Capture Review** aligns saved stock and candidate takes by native effect cues and combat outcomes. [Capture workflow](skills/gaw-vfx/SKILL.md#review-native-ffix-captures)
+- **FFIX Capture Review** aligns saved takes by native cues and fits an authored particle recipe to a stock cast's tick window. [Capture workflow](skills/gaw-vfx/SKILL.md#review-native-ffix-captures)
 - **Texture Paint** draws and replays paint or clone strokes inside an atlas mask. It can build one from a mesh and flag texels shared with other surfaces. [Texture Paint workflow](skills/gaw/references/texture-paint.md)
 - **Sewing-pattern UV layout** (`pattern`): cuts a model into pieces by body part, flattens each piece, stands it upright, pairs left and right pieces side by side and packs them at one texel density. Built in, no Blender needed. Stock folds and stacked mirror copies come apart, so every surface gets its own pixels.
 - **Dense UV re-layout** (`relayout`): the older route. It runs a script in Blender 5.2 (headless) and copies the old paint across.

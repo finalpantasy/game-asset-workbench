@@ -107,3 +107,15 @@ Use the capture folders produced by the FFIX native review harness. Keep frames.
 Open review.html. It aligns the takes at HP or status change when both recorded it. Use **Align at** to select another cue that both takes share. Each cue button can also jump the shared timeline. Check the native tick and target outcomes in capture-review.json before comparing the visuals.
 
 FFmpeg is required for --encode-video. The encoded videos retain one frame per capture row. Without encoding, the review page can open full takes with the same frame order and rate. The report distinguishes the recorded timestamp from the video's frame-based timestamp. Use the full take rather than a trimmed comparison clip.
+
+### Fit a particle recipe to stock timing
+
+    python tools/vfx_capture_review.py --stock stock-take --recipe effect.json --fit-start status_change --csharp-id Ward --out-dir ward-review
+
+For a status effect, use `status_change` when the capture recorded it at a native tick. For an impact, use `hp_change` or a recorded release cue. If you omit `--fit-start`, the fit starts at the first active effect frame. The default end is the tick of the last active stock frame. Use `--fit-end` to choose a different recorded cue. Both cues need native ticks from the same cast. The fitter reads `battleTPS` or legacy `gameTPS` from capture metadata.
+
+Open **Particle timing fit** in the review page to inspect the playback speed and active particle count. Moving the tick slider seeks to the corresponding stock frame when the capture recorded one. The count follows particle births and deaths, including particles whose opacity is zero. The fit scales the entire recipe until its last death reaches the selected end tick.
+
+![Particle timing panel with a chart and tick slider on a synthetic capture](../../docs/screenshots/particle-timing-fit.png)
+
+Compile `GawCueTiming.cs` alongside `GawParticles.cs` and the optional Unity mesh adapter. Pass the same C# ID to both exports. At runtime, call `GawCueTiming.TrySeconds` with the elapsed ticks since the chosen cue, then sample the effect at the returned time. When the function returns false at or after the end tick, clear or hide the effect. The report records the recipe hash and the stock tick window for review. Test the host and combat outcomes in a private FFIX cast before using the effect in a mod.
