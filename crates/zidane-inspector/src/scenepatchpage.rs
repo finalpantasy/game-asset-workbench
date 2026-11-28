@@ -14,6 +14,38 @@ enum View {
     Result,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_placement_size_resizes_mask_and_rejects_invalid_bounds() {
+        let files = tempfile::tempdir().unwrap();
+        let source = files.path().join("scene.png");
+        let patch = files.path().join("patch.png");
+        image::RgbaImage::new(6, 5).save(&source).unwrap();
+        image::RgbaImage::new(2, 2).save(&patch).unwrap();
+        let ctx = egui::Context::default();
+        let mut page = PatchPage::new();
+        page.open(&ctx, 0, &source).unwrap();
+        page.open(&ctx, 1, &patch).unwrap();
+        page.settings.at = [1, 1];
+        page.mask.as_mut().unwrap().as_mut().fill(255);
+        page.set_fit(Some([4, 3])).unwrap();
+        assert_eq!(page.mask.as_ref().unwrap().dimensions(), (4, 3));
+        assert!(page
+            .mask
+            .as_ref()
+            .unwrap()
+            .pixels()
+            .all(|weight| weight[0] == 255));
+        assert!(page.set_fit(Some([u32::MAX, 3])).is_err());
+        assert_eq!(page.settings.fit, Some([4, 3]));
+        page.set_fit(None).unwrap();
+        assert_eq!(page.mask.as_ref().unwrap().dimensions(), (2, 2));
+    }
+}
+
 struct Layer {
     name: String,
     raster: Arc<Raster>,
@@ -28,6 +60,7 @@ pub(super) struct PatchPage {
     mask: Option<GrayImage>,
     mask_texture: Option<egui::TextureHandle>,
     settings: Settings,
+    fit_text: String,
     samples: [String; 2],
     view: View,
     one_to_one: bool,
@@ -82,6 +115,9 @@ impl PatchPage {
         args: &crate::Args,
     ) -> Result<(), String> {
         self.settings = Settings::from_args(args)?;
+        if let Some(size) = self.settings.fit {
+            self.fit_text = size.map(|value| value.to_string()).join(",");
+        }
         for (field, rect) in self
             .samples
             .iter_mut()
@@ -122,7 +158,17 @@ impl PatchPage {
             .unwrap_or(path.as_os_str())
             .to_string_lossy()
             .into_owned();
-        let size = raster.pixels.dimensions();
+        let size = match (i, self.settings.fit) {
+            (1, Some([width, height])) => {
+                scenepatch::validate_placement(
+                    self.settings.at,
+                    (width, height),
+                    self.scene_size(),
+                )?;
+                (width, height)
+            }
+            _ => raster.pixels.dimensions(),
+        };
         let tex = texture(
             ctx,
             &name,
@@ -160,29 +206,45 @@ impl PatchPage {
         }
     }
 
-    fn load_mask(&mut self, path: &Path) -> Result<(), String> {
-        let patch = self.layers[1].as_ref().ok_or("Open a replacement first")?;
-        let size = patch.raster.pixels.dimensions();
-        let image = scenepatch::open_mask(path)?;
-        let [x, y] = self.settings.at;
-        let masks_scene = self.layers[0]
+    fn scene_size(&self) -> (u32, u32) {
+        self.layers[0]
             .as_ref()
-            .is_some_and(|scene| scene.raster.pixels.dimensions() == image.dimensions());
-        let image = if image.dimensions() == size {
-            image
-        } else if masks_scene
-            && x.checked_add(size.0)
-                .is_some_and(|end| end <= image.width())
-            && y.checked_add(size.1)
-                .is_some_and(|end| end <= image.height())
-        {
-            image::imageops::crop_imm(&image, x, y, size.0, size.1).to_image()
+            .map_or((0, 0), |scene| scene.raster.pixels.dimensions())
+    }
+
+    fn set_fit(&mut self, fit: Option<[u32; 2]>) -> Result<(), String> {
+        let patch = self.layers[1].as_ref().ok_or("Open a replacement first")?;
+        let size = if let Some([width, height]) = fit {
+            scenepatch::validate_placement(self.settings.at, (width, height), self.scene_size())?;
+            (width, height)
         } else {
-            return Err(
-                "Use a mask the size of the patch or the source with the patch placed inside it"
-                    .into(),
-            );
+            patch.raster.pixels.dimensions()
         };
+        if let Some(mask) = &self.mask {
+            if mask.dimensions() != size {
+                self.mask = Some(image::imageops::resize(
+                    mask,
+                    size.0,
+                    size.1,
+                    image::imageops::FilterType::Triangle,
+                ));
+                self.mask_texture = None;
+            }
+        }
+        self.settings.fit = fit;
+        self.fit_text = fit.map_or_else(String::new, |v| v.map(|n| n.to_string()).join(","));
+        self.invalidate();
+        Ok(())
+    }
+
+    fn load_mask(&mut self, path: &Path) -> Result<(), String> {
+        let size = self
+            .mask
+            .as_ref()
+            .ok_or("Open a replacement first")?
+            .dimensions();
+        let image = scenepatch::open_mask(path)?;
+        let image = scenepatch::placed_mask(&image, self.scene_size(), self.settings.at, size)?;
         self.invalidate();
         self.mask = Some(image);
         self.mask_texture = None;
@@ -313,6 +375,23 @@ impl PatchPage {
                         let y = ui.add(egui::DragValue::new(&mut self.settings.at[1]).prefix("Y ").suffix(" px"));
                         if x.changed() || y.changed() { self.invalidate(); }
                     });
+                    ui.add_enabled_ui(self.layers.iter().all(Option::is_some), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.fit_text).desired_width(84.0)
+                                .hint_text("Width,height"))
+                                .on_hover_text("Enter the exact placed width and height in pixels");
+                            if ui.button("Set size").clicked() {
+                                self.error = scenepatch::coordinates(&self.fit_text)
+                                    .and_then(|size| self.set_fit(Some(size))).err();
+                            }
+                            if ui.add_enabled(self.settings.fit.is_some(), egui::Button::new("Reset")).clicked() {
+                                self.error = self.set_fit(None).err();
+                            }
+                        });
+                    });
+                    if let Some(mask) = &self.mask {
+                        ui.label(format!("Placed size {} × {} px", mask.width(), mask.height()));
+                    }
                     ui.separator();
                     ui.heading("Mask");
                     ui.add_enabled_ui(self.layers[1].is_some(), |ui| {
@@ -358,6 +437,13 @@ impl PatchPage {
                             }
                         }
                     });
+                    if ui.add(egui::DragValue::new(&mut self.settings.defringe)
+                        .range(0..=scenepatch::MAX_DEFRINGE).prefix("Defringe radius ").suffix(" px"))
+                        .on_hover_text("Clean partially transparent pixels near opaque replacement color. Radius is in input pixels. Zero keeps the edge colors.")
+                        .changed()
+                    {
+                        self.invalidate();
+                    }
                     ui.separator();
                     ui.horizontal(|ui| {
                         if ui.add_enabled(self.layers.iter().all(Option::is_some), egui::Button::new("Preview patch")).clicked() {
@@ -381,6 +467,9 @@ impl PatchPage {
                     ui.label(format!("{} pixels protected", report.protected_pixels));
                     let [a, b] = report.chroma_shift_ab;
                     ui.label(format!("Chroma adjustment a* {a:+.1}   b* {b:+.1}"));
+                    if report.settings.defringe != 0 {
+                        ui.label(format!("{} edge pixels cleaned", report.edge_pixels_cleaned));
+                    }
                 }
                 if let Some(saved) = &self.saved {
                     ui.label("Exported and verified").on_hover_text(saved.display().to_string());

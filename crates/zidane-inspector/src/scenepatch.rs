@@ -7,10 +7,14 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use wb_core::hair::{lab, rgb};
 
+mod prepare;
+
+pub const MAX_DEFRINGE: u32 = 64;
 pub const USAGE: &str = "  gaw scene-patch SCENE.png PATCH.png --mask MASK.png --out-dir NEW [--at X,Y] [--strength 0..1]
       Match patch color and blend it inside a grayscale mask, keeping source alpha and unmasked pixels.
+      --fit W,H sets the placed size. --defringe 0..64 cleans partially transparent replacement edges.
       --source-sample X,Y,W,H and --patch-sample X,Y,W,H pick the same material in each image.
-      Use patch-size or scene-size masks. All coordinates are in pixels from the top left.";
+      Use placed-patch-size or scene-size masks. All coordinates are in pixels from the top left.";
 
 type Pixels = ImageBuffer<Rgba<u16>, Vec<u16>>;
 pub type Sample = [u32; 4];
@@ -60,6 +64,8 @@ pub struct Settings {
     pub strength: f64,
     pub source_sample: Option<Sample>,
     pub patch_sample: Option<Sample>,
+    pub fit: Option<[u32; 2]>,
+    pub defringe: u32,
 }
 
 impl Default for Settings {
@@ -69,6 +75,8 @@ impl Default for Settings {
             strength: 1.0,
             source_sample: None,
             patch_sample: None,
+            fit: None,
+            defringe: 0,
         }
     }
 }
@@ -104,6 +112,11 @@ impl Settings {
                 .map_err(|_| "Use --strength 0..1")?,
             source_sample: option("--source-sample")?.map(coordinates).transpose()?,
             patch_sample: option("--patch-sample")?.map(coordinates).transpose()?,
+            fit: option("--fit")?.map(coordinates).transpose()?,
+            defringe: option("--defringe")?
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| "Use --defringe 0..64 in replacement pixels")?,
         })
     }
 }
@@ -114,6 +127,8 @@ pub struct Report {
     pub replacement: String,
     pub source_size: [u32; 2],
     pub patch_size: [u32; 2],
+    pub replacement_size: [u32; 2],
+    pub edge_pixels_cleaned: u64,
     pub settings: Settings,
     pub source_median_ab: Option<[f64; 2]>,
     pub patch_median_ab: Option<[f64; 2]>,
@@ -135,6 +150,34 @@ fn inside([x, y, w, h]: Sample, (width, height): (u32, u32)) -> bool {
         && h > 0
         && x.checked_add(w).is_some_and(|end| end <= width)
         && y.checked_add(h).is_some_and(|end| end <= height)
+}
+
+pub fn validate_placement(
+    at: [u32; 2],
+    (width, height): (u32, u32),
+    scene: (u32, u32),
+) -> Result<(), String> {
+    if inside([at[0], at[1], width, height], scene) {
+        Ok(())
+    } else {
+        Err("Place the entire patch inside the source canvas with a positive size".into())
+    }
+}
+
+pub fn placed_mask(
+    mask: &GrayImage,
+    scene: (u32, u32),
+    at: [u32; 2],
+    target: (u32, u32),
+) -> Result<GrayImage, String> {
+    if mask.dimensions() == target {
+        Ok(mask.clone())
+    } else if mask.dimensions() == scene {
+        validate_placement(at, target, scene)?;
+        Ok(image::imageops::crop_imm(mask, at[0], at[1], target.0, target.1).to_image())
+    } else {
+        Err("Mask dimensions must match the placed patch or the source canvas".into())
+    }
 }
 
 fn chroma(options: impl Iterator<Item = [f64; 3]>) -> Option<[f64; 2]> {
@@ -217,26 +260,31 @@ pub fn render(
     settings: Settings,
 ) -> Result<Preview, String> {
     let [left, top] = settings.at;
-    let (width, height) = patch.pixels.dimensions();
-    if !inside([left, top, width, height], source.pixels.dimensions()) {
-        return Err("Place the entire patch inside the source canvas".into());
-    }
+    let (raw_width, raw_height) = patch.pixels.dimensions();
+    let [width, height] = settings.fit.unwrap_or([raw_width, raw_height]);
+    validate_placement(settings.at, (width, height), source.pixels.dimensions())?;
     if !(0.0..=1.0).contains(&settings.strength) {
         return Err("Color match strength must be between 0 and 1".into());
     }
-    let mask = if mask.dimensions() == patch.pixels.dimensions() {
-        mask.clone()
-    } else if mask.dimensions() == source.pixels.dimensions() {
-        image::imageops::crop_imm(mask, left, top, width, height).to_image()
-    } else {
-        return Err("Mask dimensions must match the patch or the source canvas".into());
-    };
+    if settings.defringe > MAX_DEFRINGE {
+        return Err(format!(
+            "Defringe radius must be between 0 and {MAX_DEFRINGE} pixels"
+        ));
+    }
+    let mask = placed_mask(
+        mask,
+        source.pixels.dimensions(),
+        settings.at,
+        (width, height),
+    )?;
+    let (prepared, edge_pixels_cleaned) =
+        prepare::patch(&patch.pixels, (width, height), settings.defringe);
     let samples = match (settings.source_sample, settings.patch_sample) {
         (Some(a), Some(b)) => Some([sample(&source.pixels, a)?, sample(&patch.pixels, b)?]),
         (None, None) if settings.strength == 0.0 => None,
         (None, None) => Some(matched_samples(
             &source.pixels,
-            &patch.pixels,
+            &prepared,
             &mask,
             settings.at,
         )?),
@@ -251,7 +299,7 @@ pub fn render(
     let levels = if source.sixteen_bit { 65535.0 } else { 255.0 };
     for (x, y, weight) in mask.enumerate_pixels() {
         let old = pixels.get_pixel_mut(left + x, top + y);
-        let new = patch.pixels.get_pixel(x, y);
+        let new = prepared.get_pixel(x, y);
         if weight[0] == 0 || old[3] == 0 || new[3] == 0 {
             continue;
         }
@@ -288,6 +336,8 @@ pub fn render(
         replacement: patch.name.clone(),
         source_size: [source.pixels.width(), source.pixels.height()],
         patch_size: [width, height],
+        replacement_size: [raw_width, raw_height],
+        edge_pixels_cleaned,
         settings,
         source_median_ab: samples.map(|pair| pair[0]),
         patch_median_ab: samples.map(|pair| pair[1]),
