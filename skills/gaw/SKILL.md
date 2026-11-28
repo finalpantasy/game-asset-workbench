@@ -16,6 +16,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | You need to | Command | Details |
 |---|---|---|
 | Align front and side character artwork and measure sections | `character-references` | `references/character-references.md` |
+| Color-match and composite a masked repaint into a scene PNG | `scene-patch` | `references/scene-patch.md` |
 | Assemble a rig and editable layers around calibrated references | `character-scene` | `references/character-references.md` |
 | Use a separate character project and inspect its resolved paths | `project --project DIR --json` | `references/project.md` |
 | Find a field by actor or backdrop and identify its stock models | `ffix search`, `ffix field` | `references/ff9.md` |

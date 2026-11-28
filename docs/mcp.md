@@ -31,6 +31,23 @@ Use `gaw_character_references` with front and side PNGs and a landmark file save
 
 Use `gaw_character_scene` with the exported `references` folder and a rigged `body` GLB. It reopens the saved Blender scene and returns the shared rig, editable collections, and width and depth differences. [Layer and binding options](../skills/gaw/references/character-references.md#assemble-a-blender-scene)
 
+## Scene Patch
+
+Use `gaw_scene_patch` to review a generated replacement against the original scene. Supply project-relative PNG paths. `at` gives the patch's top-left position. The grayscale mask can match the source canvas or the replacement.
+
+```json
+{
+  "source": "scene.png",
+  "patch": "replacement.png",
+  "mask": "selection.png",
+  "at": "160,84",
+  "strength": 0.8,
+  "output": "review-01"
+}
+```
+
+Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in their respective image coordinates. The report includes the applied Lab chroma shift and confirms the exported PNG preserved the source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
+
 ## Rigging and character export
 
 1. Run `gaw_weights` with a candidate `model`, a skinned `reference`, and a new `output` folder. Set `adopt_skeleton` for a bare mesh and look for `weighted.glb` and `weights.json` in the output.

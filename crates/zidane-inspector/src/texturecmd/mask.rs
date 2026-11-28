@@ -42,7 +42,7 @@ pub(crate) struct MaskCheck {
     pub require_change: bool,
 }
 
-fn decode_png(input: impl BufRead + Seek, label: &str) -> Result<DynamicImage, String> {
+fn static_png<R: BufRead + Seek>(input: R, label: &str) -> Result<PngDecoder<R>, String> {
     let decoder = PngDecoder::with_limits(input, Limits::default())
         .map_err(|error| format!("{label}: {error}"))?;
     if decoder
@@ -53,15 +53,23 @@ fn decode_png(input: impl BufRead + Seek, label: &str) -> Result<DynamicImage, S
             "{label}: expected a static PNG, found an animation"
         ));
     }
-    DynamicImage::from_decoder(decoder).map_err(|error| format!("{label}: {error}"))
+    Ok(decoder)
 }
 
-fn read_png(path: &Path) -> Result<DynamicImage, String> {
+fn decode_png(input: impl BufRead + Seek, label: &str) -> Result<DynamicImage, String> {
+    DynamicImage::from_decoder(static_png(input, label)?).map_err(|error| format!("{label}: {error}"))
+}
+
+pub(crate) fn open_png(path: &Path) -> Result<PngDecoder<BufReader<File>>, String> {
     let input = File::open(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    decode_png(BufReader::new(input), &path.display().to_string())
+    static_png(BufReader::new(input), &path.display().to_string())
 }
 
-fn is_sixteen_bit(image: &DynamicImage) -> bool {
+pub(crate) fn read_png(path: &Path) -> Result<DynamicImage, String> {
+    DynamicImage::from_decoder(open_png(path)?).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub(crate) fn is_sixteen_bit(image: &DynamicImage) -> bool {
     matches!(
         image.color(),
         ColorType::L16 | ColorType::La16 | ColorType::Rgb16 | ColorType::Rgba16

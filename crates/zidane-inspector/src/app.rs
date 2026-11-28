@@ -19,6 +19,8 @@ mod markpage;
 mod terrainpage;
 #[path = "referencepage.rs"]
 mod referencepage;
+#[path = "scenepatchpage.rs"]
+mod scenepatchpage;
 
 const FRONT: f32 = std::f32::consts::PI;
 const BACK: f32 = 0.0;
@@ -36,6 +38,7 @@ enum Page {
     Mark,
     Terrain,
     References,
+    ScenePatch,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -187,6 +190,7 @@ struct App {
     mark: markpage::Mark,
     terrain: terrainpage::TerrainPage,
     references: referencepage::ReferencePage,
+    scene_patch: scenepatchpage::PatchPage,
 }
 
 fn show_swap_mask_report(
@@ -276,7 +280,8 @@ pub fn run(args: &Args) -> Result<(), String> {
         Some("mark") => Page::Mark,
         Some("terrain") => Page::Terrain,
         Some("references") => Page::References,
-        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap, mark, terrain or references")),
+        Some("scene-patch") => Page::ScenePatch,
+        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap, mark, terrain, references or scene-patch")),
         None if positional.is_some() && args.opt("--b").is_none() => Page::Inspect,
         None => Page::Compare,
     };
@@ -320,6 +325,7 @@ pub fn run(args: &Args) -> Result<(), String> {
     if automatic_scene.is_some() && page != Page::References {
         return Err("--scene-out needs --page references".to_owned());
     }
+    let patch_args = (page == Page::ScenePatch).then(|| Args(args.0.clone()));
     let inspect_path = model_input.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
     let (screenshot_tx, screenshot_rx) = channel();
@@ -416,6 +422,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         mark: markpage::Mark::from_args(args)?,
         terrain: terrainpage::TerrainPage::default(),
         references: referencepage::ReferencePage::default(),
+        scene_patch: scenepatchpage::PatchPage::new(),
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 940.0]).with_min_inner_size([1100.0, 640.0]).with_title("GAW — Game Asset Workshop"),
@@ -433,6 +440,9 @@ pub fn run(args: &Args) -> Result<(), String> {
                 if let Some((inputs, out, blender)) = automatic_scene {
                     app.references.scene.start(&cc.egui_ctx, inputs, out, blender);
                 }
+            }
+            if let Some(args) = patch_args {
+                app.scene_patch.startup(&cc.egui_ctx, &args).map_err(std::io::Error::other)?;
             }
             Ok(Box::new(app))
         }),
@@ -530,7 +540,7 @@ impl App {
                     self.terrain.open(ctx, path);
                 }
             }
-            Page::References => {}
+            Page::References | Page::ScenePatch => {}
         }
     }
 
@@ -733,6 +743,7 @@ impl App {
             match self.page {
                 Page::Terrain => self.terrain.browse(ctx),
                 Page::References => self.references.browse(ctx, 0),
+                Page::ScenePatch => self.scene_patch.browse(ctx, 0),
                 Page::Compare => self.browse(ctx, Slot::B),
                 _ => self.browse(ctx, Slot::Inspect),
             }
@@ -769,6 +780,7 @@ impl App {
                 (Page::Mark, "✏", "Mark & fix", "Point at what is wrong and tell the AI, or make a rough edit yourself and save it as a new file"),
                 (Page::Terrain, "▧", "Terrain", "Review a heightfield and its artifact overlay"),
                 (Page::References, "⊕", "References", "Align and measure front and side character artwork"),
+                (Page::ScenePatch, "▣", "Scene Patch", "Mask and color-match a replacement in a scene"),
             ];
             for (page, icon, label, tip) in items {
                 let sel = page == self.page;
@@ -834,18 +846,20 @@ impl App {
                     ui.label(RichText::new("Ctrl+O · Open heightfield").color(theme::WEAK).size(12.5));
                 } else if self.page == Page::References {
                     ui.label(RichText::new(self.references.status_hint()).color(theme::WEAK).size(12.5));
+                } else if self.page == Page::ScenePatch {
+                    ui.label(RichText::new("Ctrl+O · Open source scene").color(theme::WEAK).size(12.5));
                 } else if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(theme::RED).size(12.5));
                 } else {
                     ui.label(RichText::new(&self.hint).color(theme::WEAK).size(12.5));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.page == Page::Mark {
+                    if matches!(self.page, Page::Mark | Page::ScenePatch) {
                         pill(ui, "Edits save to new files only", theme::GREEN);
                     } else {
                         pill(ui, "Read-only: files are never changed", theme::GREEN);
                     }
-                    if let Some(e) = self.parts_error.as_ref().filter(|_| !matches!(self.page, Page::Terrain | Page::References)) {
+                    if let Some(e) = self.parts_error.as_ref().filter(|_| !matches!(self.page, Page::Terrain | Page::References | Page::ScenePatch)) {
                         pill(ui, "Part names unavailable", theme::RED).on_hover_text(e.as_str());
                     }
                 });
@@ -2608,9 +2622,15 @@ impl App {
                 return;
             }
         }
+        if self.page == Page::ScenePatch {
+            if let Some(error) = self.scene_patch.error() {
+                self.finish_screenshot(ctx, Err(error.to_owned()));
+                return;
+            }
+        }
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.scene.busy());
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.scene.busy()) || (self.page == Page::ScenePatch && self.scene_patch.busy());
         if busy {
             self.settled = 0;
         } else {
@@ -2655,6 +2675,11 @@ impl App {
                     println!("{summary}");
                 }
             }
+            if self.page == Page::ScenePatch {
+                if let Some(summary) = self.scene_patch.summary() {
+                    println!("{summary}");
+                }
+            }
             if self.page == Page::Compare {
                 if let Some(review) = &self.review {
                     let locks = match &review.locks { ReviewCheck::Missing(_) => "missing", ReviewCheck::Passed(_) => "passed", ReviewCheck::Failed(_) => "failed" };
@@ -2672,6 +2697,7 @@ impl App {
             self.finish_screenshot(ctx, Ok(()));
         } else if self.frames > 6000 && self.review_worker.is_none()
             && !(self.page == Page::References && self.references.scene.busy())
+            && !(self.page == Page::ScenePatch && self.scene_patch.busy())
 
             && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))
             && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
@@ -2699,6 +2725,7 @@ impl eframe::App for App {
             Page::Mark => self.mark_page(ctx),
             Page::Terrain => self.terrain.show(ctx),
             Page::References => self.references.show(ctx),
+            Page::ScenePatch => self.scene_patch.show(ctx),
         }
         self.help_window(ctx);
         self.screenshot_step(ctx);

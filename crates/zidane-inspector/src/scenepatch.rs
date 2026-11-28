@@ -1,0 +1,475 @@
+//! Place a PNG patch over a scene, matching chroma and preserving its coverage.
+use crate::{output, project, texturecmd::mask, Args};
+use image::{
+    codecs::png::PngEncoder, DynamicImage, GrayImage, ImageBuffer, ImageDecoder, ImageEncoder, Rgba,
+};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use wb_core::hair::{lab, rgb};
+
+pub const USAGE: &str = "  gaw scene-patch SCENE.png PATCH.png --mask MASK.png --out-dir NEW [--at X,Y] [--strength 0..1]
+      Match patch color and blend it inside a grayscale mask, keeping source alpha and unmasked pixels.
+      --source-sample X,Y,W,H and --patch-sample X,Y,W,H pick the same material in each image.
+      Use patch-size or scene-size masks. All coordinates are in pixels from the top left.";
+
+type Pixels = ImageBuffer<Rgba<u16>, Vec<u16>>;
+pub type Sample = [u32; 4];
+
+pub struct Raster {
+    pub pixels: Pixels,
+    sixteen_bit: bool,
+    profile: Option<Vec<u8>>,
+    name: String,
+}
+
+impl Raster {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut decoder = mask::open_png(path)?;
+        let profile = decoder
+            .icc_profile()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let image = DynamicImage::from_decoder(decoder)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy()
+            .into_owned();
+        Ok(Self {
+            sixteen_bit: mask::is_sixteen_bit(&image),
+            pixels: image.into_rgba16(),
+            profile,
+            name,
+        })
+    }
+}
+
+pub fn open_mask(path: &Path) -> Result<GrayImage, String> {
+    match mask::read_png(path)? {
+        DynamicImage::ImageLuma8(mask) => Ok(mask),
+        _ => Err(format!(
+            "{}: use an 8-bit grayscale PNG mask",
+            path.display()
+        )),
+    }
+}
+
+#[derive(Clone, Copy, Serialize)]
+pub struct Settings {
+    pub at: [u32; 2],
+    pub strength: f64,
+    pub source_sample: Option<Sample>,
+    pub patch_sample: Option<Sample>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            at: [0, 0],
+            strength: 1.0,
+            source_sample: None,
+            patch_sample: None,
+        }
+    }
+}
+
+pub fn coordinates<const N: usize>(value: &str) -> Result<[u32; N], String> {
+    value
+        .split(',')
+        .map(|field| field.trim().parse::<u32>())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()
+        .and_then(|values| values.try_into().ok())
+        .ok_or_else(|| format!("Enter {N} nonnegative pixel values separated by commas"))
+}
+
+impl Settings {
+    pub fn from_args(args: &Args) -> Result<Self, String> {
+        let option = |flag: &str| {
+            let value = args.opt(flag).filter(|value| !value.starts_with("--"));
+            if value.is_none() && args.flag(flag) {
+                Err(format!("{flag} needs a value"))
+            } else {
+                Ok(value)
+            }
+        };
+        Ok(Self {
+            at: option("--at")?
+                .map(coordinates)
+                .transpose()?
+                .unwrap_or([0, 0]),
+            strength: option("--strength")?
+                .unwrap_or("1")
+                .parse()
+                .map_err(|_| "Use --strength 0..1")?,
+            source_sample: option("--source-sample")?.map(coordinates).transpose()?,
+            patch_sample: option("--patch-sample")?.map(coordinates).transpose()?,
+        })
+    }
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    pub source: String,
+    pub replacement: String,
+    pub source_size: [u32; 2],
+    pub patch_size: [u32; 2],
+    pub settings: Settings,
+    pub source_median_ab: Option<[f64; 2]>,
+    pub patch_median_ab: Option<[f64; 2]>,
+    pub chroma_shift_ab: [f64; 2],
+    pub changed_pixels: u64,
+    pub protected_pixels: u64,
+    pub changed_outside_mask: u64,
+    pub alpha_changes: u64,
+}
+
+pub struct Preview {
+    pub image: DynamicImage,
+    pub mask: GrayImage,
+    pub report: Report,
+}
+
+fn inside([x, y, w, h]: Sample, (width, height): (u32, u32)) -> bool {
+    w > 0
+        && h > 0
+        && x.checked_add(w).is_some_and(|end| end <= width)
+        && y.checked_add(h).is_some_and(|end| end <= height)
+}
+
+fn chroma(options: impl Iterator<Item = [f64; 3]>) -> Option<[f64; 2]> {
+    let (mut a, mut b): (Vec<_>, Vec<_>) = options.map(|[_, a, b]| (a, b)).unzip();
+    let mid = a.len() / 2;
+    if a.is_empty() {
+        return None;
+    }
+    Some([
+        *a.select_nth_unstable_by(mid, f64::total_cmp).1,
+        *b.select_nth_unstable_by(mid, f64::total_cmp).1,
+    ])
+}
+
+fn lab_pixel(pixel: &Rgba<u16>) -> [f64; 3] {
+    lab(std::array::from_fn(|i| f64::from(pixel[i]) / 257.0))
+}
+
+fn sample(image: &Pixels, rect: Sample) -> Result<[f64; 2], String> {
+    if !inside(rect, image.dimensions()) {
+        return Err("A color sample is outside its image or has zero size".into());
+    }
+    let [left, top, width, height] = rect;
+    let points = || {
+        (top..top + height)
+            .flat_map(move |y| (left..left + width).map(move |x| image.get_pixel(x, y)))
+            .filter(|pixel| pixel[3] == u16::MAX)
+    };
+    chroma(
+        points()
+            .step_by(points().count().div_ceil(8192).max(1))
+            .map(lab_pixel),
+    )
+    .ok_or_else(|| "Choose a color sample with opaque pixels".into())
+}
+
+fn matched_samples(
+    source: &Pixels,
+    patch: &Pixels,
+    mask: &GrayImage,
+    at: [u32; 2],
+) -> Result<[[f64; 2]; 2], String> {
+    let points = || {
+        mask.enumerate_pixels().filter_map(|(x, y, weight)| {
+            let old = source.get_pixel(x + at[0], y + at[1]);
+            let new = patch.get_pixel(x, y);
+            (weight[0] >= 128 && old[3] == u16::MAX && new[3] == u16::MAX).then_some([old, new])
+        })
+    };
+    let count = points().count();
+    if count == 0 {
+        return Err("Choose opaque color samples, or set color matching to zero".into());
+    }
+    let stride = count.div_ceil(8192);
+    Ok(std::array::from_fn(|index| {
+        chroma(points().step_by(stride).map(|pair| lab_pixel(pair[index]))).unwrap()
+    }))
+}
+
+fn linear(c: f64) -> f64 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn srgb(c: f64) -> f64 {
+    if c <= 0.0031308 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+pub fn render(
+    source: &Raster,
+    patch: &Raster,
+    mask: &GrayImage,
+    settings: Settings,
+) -> Result<Preview, String> {
+    let [left, top] = settings.at;
+    let (width, height) = patch.pixels.dimensions();
+    if !inside([left, top, width, height], source.pixels.dimensions()) {
+        return Err("Place the entire patch inside the source canvas".into());
+    }
+    if !(0.0..=1.0).contains(&settings.strength) {
+        return Err("Color match strength must be between 0 and 1".into());
+    }
+    let mask = if mask.dimensions() == patch.pixels.dimensions() {
+        mask.clone()
+    } else if mask.dimensions() == source.pixels.dimensions() {
+        image::imageops::crop_imm(mask, left, top, width, height).to_image()
+    } else {
+        return Err("Mask dimensions must match the patch or the source canvas".into());
+    };
+    let samples = match (settings.source_sample, settings.patch_sample) {
+        (Some(a), Some(b)) => Some([sample(&source.pixels, a)?, sample(&patch.pixels, b)?]),
+        (None, None) if settings.strength == 0.0 => None,
+        (None, None) => Some(matched_samples(
+            &source.pixels,
+            &patch.pixels,
+            &mask,
+            settings.at,
+        )?),
+        _ => return Err("Set both color samples or leave both blank".into()),
+    };
+    let shift = samples.map_or([0.0; 2], |[source, patch]| {
+        std::array::from_fn(|i| (source[i] - patch[i]) * settings.strength)
+    });
+    let mut pixels = source.pixels.clone();
+    let mut active = 0;
+    let mut changed = 0;
+    let levels = if source.sixteen_bit { 65535.0 } else { 255.0 };
+    for (x, y, weight) in mask.enumerate_pixels() {
+        let old = pixels.get_pixel_mut(left + x, top + y);
+        let new = patch.pixels.get_pixel(x, y);
+        if weight[0] == 0 || old[3] == 0 || new[3] == 0 {
+            continue;
+        }
+        let alpha = (f64::from(weight[0]) / 255.0) * (f64::from(new[3]) / 65535.0);
+        let paint: [f64; 3] = if shift == [0.0; 2] {
+            std::array::from_fn(|i| f64::from(new[i]) / 65535.0)
+        } else {
+            let [l, a, b] = lab_pixel(new);
+            rgb([l, a + shift[0], b + shift[1]]).map(|c| c / 255.0)
+        };
+        let before = *old;
+        for i in 0..3 {
+            let color = if alpha == 1.0 {
+                paint[i]
+            } else {
+                let base = linear(f64::from(old[i]) / 65535.0);
+                srgb(base + alpha * (linear(paint[i]) - base))
+            };
+            let value = (color.clamp(0.0, 1.0) * levels).round() as u16;
+            old[i] = if source.sixteen_bit {
+                value
+            } else {
+                value * 257
+            };
+        }
+        active += 1;
+        changed += u64::from(*old != before);
+    }
+    if active == 0 {
+        return Err("The mask selects no visible source and patch pixels".into());
+    }
+    let report = Report {
+        source: source.name.clone(),
+        replacement: patch.name.clone(),
+        source_size: [source.pixels.width(), source.pixels.height()],
+        patch_size: [width, height],
+        settings,
+        source_median_ab: samples.map(|pair| pair[0]),
+        patch_median_ab: samples.map(|pair| pair[1]),
+        chroma_shift_ab: shift,
+        changed_pixels: changed,
+        protected_pixels: u64::from(source.pixels.width()) * u64::from(source.pixels.height())
+            - active,
+        changed_outside_mask: 0,
+        alpha_changes: 0,
+    };
+    let image = if source.sixteen_bit {
+        DynamicImage::ImageRgba16(pixels)
+    } else {
+        DynamicImage::ImageRgba8(DynamicImage::ImageRgba16(pixels).into_rgba8())
+    };
+    Ok(Preview {
+        image,
+        mask,
+        report,
+    })
+}
+
+pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String> {
+    let out = project::get().ensure_not_game(out)?;
+    output::check_new(&out)?;
+    let parent = out
+        .parent()
+        .ok_or("Choose an output with an existing parent folder")?;
+    let staged = tempfile::tempdir_in(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    let png = staged.path().join("scene.png");
+    let file = std::fs::File::create(&png).map_err(|e| e.to_string())?;
+    let mut encoder = PngEncoder::new(file);
+    if let Some(profile) = &source.profile {
+        encoder
+            .set_icc_profile(profile.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    let image = &preview.image;
+    encoder
+        .write_image(
+            image.as_bytes(),
+            image.width(),
+            image.height(),
+            image.color().into(),
+        )
+        .map_err(|e| e.to_string())?;
+    let result = Raster::open(&png)?;
+    let exact = match image {
+        DynamicImage::ImageRgba16(expected) => &result.pixels == expected,
+        DynamicImage::ImageRgba8(expected) => result
+            .pixels
+            .as_raw()
+            .iter()
+            .zip(expected.as_raw())
+            .all(|(&pixel, &value)| pixel == u16::from(value) * 257),
+        _ => false,
+    };
+    if result.sixteen_bit != source.sixteen_bit
+        || result.profile != source.profile
+        || result.pixels.dimensions() != source.pixels.dimensions()
+        || !exact
+    {
+        return Err("Saved scene pixels failed PNG readback".into());
+    }
+    let [left, top] = preview.report.settings.at;
+    for (x, y, before) in source.pixels.enumerate_pixels() {
+        let after = result.pixels.get_pixel(x, y);
+        if after == before {
+            continue;
+        }
+        let allowed = x
+            .checked_sub(left)
+            .zip(y.checked_sub(top))
+            .and_then(|(x, y)| preview.mask.get_pixel_checked(x, y));
+        if before[3] != after[3] || before[3] == 0 || allowed.is_none_or(|p| p[0] == 0) {
+            return Err(format!("Scene export changed a protected pixel at {x},{y}"));
+        }
+    }
+    preview
+        .mask
+        .save(staged.path().join("mask.png"))
+        .map_err(|e| e.to_string())?;
+    let mut report = serde_json::to_value(&preview.report).map_err(|e| e.to_string())?;
+    report["readback_verified"] = true.into();
+    std::fs::write(
+        staged.path().join("scene-patch.json"),
+        serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::create_dir(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for name in ["scene.png", "mask.png", "scene-patch.json"] {
+        let file = std::fs::File::open(staged.path().join(name)).map_err(|e| e.to_string())?;
+        let length = file.metadata().map_err(|e| e.to_string())?.len();
+        output::write_new(&out.join(name), file, length)?;
+    }
+    Ok(())
+}
+
+pub fn run(args: &Args) -> Result<(), String> {
+    if args.flag("--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    let [source, patch]: [PathBuf; 2] = args.positionals().try_into().map_err(|_| USAGE)?;
+    let source = Raster::open(&source)?;
+    let patch = Raster::open(&patch)?;
+    let mask = open_mask(Path::new(
+        args.opt("--mask")
+            .ok_or("Select a grayscale mask with --mask")?,
+    ))?;
+    let out = Path::new(
+        args.opt("--out-dir")
+            .ok_or("Use --out-dir with a new folder")?,
+    );
+    let preview = render(&source, &patch, &mask, Settings::from_args(args)?)?;
+    save(out, &source, &preview)?;
+    println!(
+        "Wrote {} changed pixels to {}",
+        preview.report.changed_pixels,
+        out.display()
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(w: u32, h: u32, rgba: [u16; 4], sixteen_bit: bool) -> Raster {
+        Raster {
+            pixels: Pixels::from_pixel(w, h, Rgba(rgba)),
+            sixteen_bit,
+            profile: None,
+            name: String::new(),
+        }
+    }
+
+    #[test]
+    fn color_samples_restore_chroma_without_repainting_outside_the_crop() {
+        let mut source = filled(4, 3, [32003, 25001, 17401, 65535], true);
+        source
+            .pixels
+            .put_pixel(2, 1, Rgba([32003, 25001, 17401, 34001]));
+        let patch = filled(2, 1, [46003, 20101, 38601, 65535], true);
+        let mut mask = GrayImage::new(4, 3);
+        mask.put_pixel(2, 1, image::Luma([255]));
+        let settings = Settings {
+            at: [1, 1],
+            source_sample: Some([0, 0, 1, 1]),
+            patch_sample: Some([0, 0, 1, 1]),
+            ..Settings::default()
+        };
+        let preview = render(&source, &patch, &mask, settings).unwrap();
+        let saved = preview.image.as_rgba16().unwrap();
+        for (x, y, pixel) in source.pixels.enumerate_pixels() {
+            if (x, y) != (2, 1) {
+                assert_eq!(saved.get_pixel(x, y), pixel);
+            }
+        }
+        assert_eq!(saved.get_pixel(2, 1)[3], 34001);
+        let expected = lab_pixel(source.pixels.get_pixel(0, 0));
+        let original = lab_pixel(patch.pixels.get_pixel(0, 0));
+        let corrected = lab_pixel(saved.get_pixel(2, 1));
+        assert!((expected[1] - corrected[1]).hypot(expected[2] - corrected[2]) < 0.08);
+        assert!((corrected[0] - original[0]).abs() < 0.025);
+        assert_eq!(preview.report.changed_pixels, 1);
+        assert_eq!(preview.report.protected_pixels, 11);
+    }
+
+    #[test]
+    fn partial_mask_blends_in_linear_light_and_ignores_hidden_patch_color() {
+        let source = filled(2, 1, [0, 0, 0, 65535], false);
+        let mut patch = filled(2, 1, [65535, 65535, 65535, 65535], false);
+        patch.pixels.put_pixel(1, 0, Rgba([65535, 0, 65535, 0]));
+        let mask = GrayImage::from_raw(2, 1, vec![128, 255]).unwrap();
+        let settings = Settings {
+            strength: 0.0,
+            ..Settings::default()
+        };
+        let preview = render(&source, &patch, &mask, settings).unwrap();
+        let saved = preview.image.as_rgba8().unwrap();
+        assert_eq!(saved.get_pixel(0, 0).0, [188, 188, 188, 255]);
+        assert_eq!(saved.get_pixel(1, 0).0, [0, 0, 0, 255]);
+    }
+}
