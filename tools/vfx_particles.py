@@ -390,6 +390,32 @@ def read_recipe(path):
     return json.loads(data)
 
 
+def read_stage(path):
+    with path.open("rb") as stream:
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise ValueError("Preview stage must be at most 4 KiB")
+    stage = json.loads(data)
+    if not isinstance(stage, dict) or stage.keys() != {"view", "zoom", "floor", "softness", "target"}:
+        raise ValueError("Preview stage needs view, zoom, floor, softness, and target")
+    if stage["view"] not in ("xy", "zy", "xz", "3q"):
+        raise ValueError("Preview stage view must be xy, zy, xz, or 3q")
+    zoom = scalar(stage["zoom"], 1, 3, "preview stage zoom")
+    if zoom not in (1, 1.5, 2, 3):
+        raise ValueError("Preview stage zoom must be 1, 1.5, 2, or 3")
+    scalar(stage["floor"], -1000, 1000, "preview stage floor")
+    scalar(stage["softness"], 0.001, 4, "preview stage softness")
+    target = stage["target"]
+    if target is not None:
+        if not isinstance(target, dict) or target.keys() != {"x", "z", "height", "radius"}:
+            raise ValueError("Preview target needs x, z, height, and radius")
+        scalar(target["x"], -1000, 1000, "preview target x")
+        scalar(target["z"], -1000, 1000, "preview target z")
+        scalar(target["height"], 0.05, 20, "preview target height")
+        scalar(target["radius"], 0.01, 10, "preview target radius")
+    return stage
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -398,13 +424,18 @@ def main():
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--time", type=float, help="Report particle positions at a time in seconds")
     parser.add_argument("--emitter", help="Limit position samples to a named emitter")
-    parser.add_argument("--preview-renderer", choices=["canvas", "webgpu"], default="canvas")
+    parser.add_argument("--preview-renderer", choices=["canvas", "webgpu"])
     parser.add_argument("--preview-bloom", type=float, default=0.7, help="Initial WebGPU bloom strength from 0 to 2")
+    parser.add_argument("--preview-stage", type=Path, help="Load the WebGPU battle stage and camera from JSON")
     args = parser.parse_args()
     try:
         recipe = read_recipe(args.recipe) if args.recipe else preset(args.preset)
         bloom = scalar(args.preview_bloom, 0, 2, "preview bloom")
-        write_bundle(recipe, args.out_dir, args.time, args.emitter, {"renderer": args.preview_renderer, "bloom": bloom})
+        renderer = args.preview_renderer or ("webgpu" if args.preview_stage else "canvas")
+        preview = {"renderer": renderer, "bloom": bloom}
+        if args.preview_stage:
+            preview["stage"] = read_stage(args.preview_stage)
+        write_bundle(recipe, args.out_dir, args.time, args.emitter, preview)
     except (OSError, ValueError, RecursionError) as error:
         print(error, file=sys.stderr)
         return 1

@@ -603,6 +603,26 @@ class McpTest(unittest.TestCase):
             baked = json.loads((root / "pose0" / "particles.json").read_text())
             self.assertEqual(baked["particles"][0]["flight"][-1]["gravity_y"], 0)
 
+    def test_vfx_preview_stage_replays_camera_and_target(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            stage = {"view": "3q", "zoom": 1.5, "floor": -0.1, "softness": 0.2,
+                     "target": {"x": 0.25, "z": -0.5, "height": 1.62, "radius": 0.37}}
+            (root / "stage.json").write_text(json.dumps(stage), encoding="utf-8")
+            (root / "invalid.json").write_text(json.dumps({**stage, "softness": 0}), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_particles", preset="vortex", output="stage", preview_stage="stage.json"),
+                call(2, "gaw_vfx_particles", preset="vortex", output="flat"),
+                call(3, "gaw_vfx_particles", preset="vortex", output="invalid", preview_stage="invalid.json"),
+            ])
+            result = replies[1]["result"]
+            self.assertFalse(result.get("isError"), result)
+            self.assertEqual(result["structuredContent"]["report"]["preview"],
+                             {"renderer": "webgpu", "bloom": 0.7, "stage": stage})
+            self.assertEqual((root / "stage/particles.json").read_bytes(), (root / "flat/particles.json").read_bytes())
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+
     def test_vfx_flipbook_validates_options_before_rendering(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

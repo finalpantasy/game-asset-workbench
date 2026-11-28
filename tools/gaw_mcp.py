@@ -97,7 +97,7 @@ TOOLS = {
                               "vfx", (), (
         Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
         Field("output", "new_dir", "--out-dir"), *options("number", "time", "preview-bloom"),
-        *options("text", "emitter", "preview-renderer"),
+        *options("text", "emitter", "preview-renderer"), Field("preview_stage", "file", "--preview-stage", True),
     ), report_file="vfx-report.json"),
     "gaw_vfx_flipbook": Tool("Bake transparent particle sprite sheets with frame timing and a shared pivot. Views: xy, zy, xz, or 3q (three-quarter).",
                              "flipbook", (), (

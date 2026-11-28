@@ -66,6 +66,8 @@ The `vortex` preset layers tapered ribbons, glows, embers, and shockwave rings. 
 
 Optional `preview_renderer` opens the HTML editor in `canvas` (default) or `webgpu`. Set `preview_bloom` from 0 to 2 to choose the initial WebGPU bloom strength. These settings apply to the live preview. [WebGPU preview](../skills/gaw-vfx/SKILL.md#inspect-bloom-in-the-live-preview)
 
+Pass a project-relative `preview_stage` JSON file to reopen the battle stage and its camera. Supplying a stage defaults the editor to WebGPU. Stage depth clips particles behind the stand-in target and fades them into the floor. [Stage fields](../skills/gaw-vfx/SKILL.md#check-particles-against-battle-stage-depth)
+
 An emitter can opt into floor impacts with height, restitution, and friction. The particle data includes the timed flight segments, and the report counts impacts. [Floor controls](../skills/gaw-vfx/SKILL.md#add-floor-contacts)
 
 Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, `xz`, or `3q` for three-quarter. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
