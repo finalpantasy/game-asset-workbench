@@ -34,9 +34,12 @@ mod bundle_tests {
         let root = std::env::temp_dir().join(format!("gaw-script-{}", std::process::id()));
         std::fs::create_dir_all(root.join("tools")).unwrap();
         let exe = root.join("gaw.exe");
-        assert!(bundled_script(&exe, "uv_relayout.py").is_none());
-        std::fs::write(root.join("tools/uv_relayout.py"), b"# fixture").unwrap();
-        assert_eq!(bundled_script(&exe), Some(root.join("tools/uv_relayout.py")));
+        for name in ["uv_relayout.py", "character_scene.py"] {
+            let script = root.join("tools").join(name);
+            assert!(bundled_script(&exe, name).is_none());
+            std::fs::write(&script, b"# fixture").unwrap();
+            assert_eq!(bundled_script(&exe, name), Some(script));
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }
