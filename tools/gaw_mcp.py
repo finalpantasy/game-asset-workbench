@@ -125,16 +125,16 @@ TOOLS = {
     )),
     "gaw_ffix_search": Tool("Find fields in a local FFIX reference library.", "gaw",
                             ("ffix", "search", "--json"), (
-        Field("query", "text", optional=True), Field("library", "dir", "--library"),
+        Field("query", "text", optional=True),
         Field("actor", "text", "--actor", True), Field("limit", "int", "--limit", True),
     )),
     "gaw_ffix_field": Tool("Inspect a field in a local FFIX reference library.", "gaw",
                            ("ffix", "field", "--json"), (
-        Field("id", "text"), Field("library", "dir", "--library"),
+        Field("id", "text"),
     )),
     "gaw_ffix_model": Tool("Find a model and its reference sheet in a local FFIX library.", "gaw",
                             ("ffix", "model", "--json"), (
-        Field("key", "text"), Field("library", "dir", "--library"),
+        Field("key", "text"),
         Field("kind", "text", "--kind", True),
     )),
     "gaw_deform": Tool("Measure animation-induced mesh folds and pinches in two GLBs.", "gaw",
@@ -270,8 +270,17 @@ def call(name, arguments, config):
     if tool is None:
         raise ValueError(f"Unknown tool: {name}")
     argv, outputs = argv_values(tool, arguments, config.root)
+    if name == "gaw_request":
+        request_file = Path(argv[0])
+        if request_file.name != "request.json":
+            raise ValueError("Select the exported request.json")
+        argv[0] = str(request_file.parent)
     if tool.backend == "gaw":
         backend = [executable(config.gaw), "--project", str(config.root)]
+        if tool.command[0] == "ffix":
+            if config.ffix_library is None:
+                raise ValueError("Set --ffix-library when starting the server")
+            argv.extend(["--library", str(config.ffix_library)])
     elif tool.backend == "blender":
         backend = [executable(config.blender), "-b", "--disable-autoexec", "--python-exit-code", "1",
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]
@@ -288,7 +297,11 @@ def call(name, arguments, config):
     status, out, err = run([*backend, *tool.command, *argv], config.root)
     if status not in tool.statuses:
         raise ValueError((err.strip() or out.strip() or f"Tool exited with code {status}")[-2200:])
-    result = {"exit_code": status, "report": output_report(out, tool.backend, tool.json_output)}
+    if name == "gaw_pattern":
+        report = json.loads((Path(outputs["output"]) / "checks.json").read_text(encoding="utf-8"))
+    else:
+        report = output_report(out, tool.backend, tool.json_output)
+    result = {"exit_code": status, "report": report}
     if outputs:
         result["outputs"] = outputs
     return {"content": [{"type": "text", "text": json.dumps(result)}], "structuredContent": result}
@@ -337,6 +350,7 @@ def main():
     parser.add_argument("--root", type=Path, required=True)
     packaged = SCRIPTS.parent / ("gaw.exe" if os.name == "nt" else "gaw")
     parser.add_argument("--gaw", default=str(packaged) if packaged.is_file() else "gaw")
+    parser.add_argument("--ffix-library", type=Path, help="Trusted FFIX reference library with its query helper")
     parser.add_argument("--blender", default="blender")
     parser.add_argument("--pymusiclooper", default="pymusiclooper")
     parser.add_argument("--fadtk", default="fadtk")
@@ -344,6 +358,10 @@ def main():
     args.root = args.root.resolve()
     if not args.root.is_dir():
         parser.error("--root needs an existing project directory")
+    if args.ffix_library is not None:
+        args.ffix_library = args.ffix_library.resolve()
+        if not (args.ffix_library / "index/query.py").is_file():
+            parser.error("--ffix-library must contain index/query.py")
     for parent in (args.root, *args.root.parents):
         if ((parent / "FF9.exe").is_file() or (parent / "x64/FF9.exe").is_file()) and not args.root.is_relative_to(parent / "Modding"):
             parser.error("Choose a project under Modding or outside the installed game")
