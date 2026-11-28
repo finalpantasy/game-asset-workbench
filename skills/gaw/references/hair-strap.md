@@ -4,6 +4,8 @@ Commands: `hair`, `judge --strands`, `shells`, `strap-rebuild`, `strap-check`, `
 
 ## hair
 
+The atlas preview uses the full sheet up to 1,024 pixels. Larger sheets use the first mip that fits. Chart outlines follow the preview dimensions.
+
 `gaw hair file.glb --out-dir NEW` retextures hair cards from parameters: a flow field over the cards, strand-aligned UVs, a strand synthesizer, checks and turntable sheets. `--rebuild-model` also rebuilds the card geometry (clean strips along the flow, fold rows, tips trimmed to the stock alpha outline).
 
 - Pick the hair triangles with `--part NAME` (kit part map) or `--mesh NAME`; give the texture with `--sheet`.
