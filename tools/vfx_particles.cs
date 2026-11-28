@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace GawVfx
 {
-    // Baked world-space particle births. Use your renderer and supplied layer styles.
+    // Baked particle births, layer styles, and trail poses in effect space.
     public static class GawParticles
     {
         private static readonly string[] Rows = {
@@ -22,12 +22,57 @@ namespace GawVfx
             /* OPACITY_ROWS */
         }, Parse);
 
+        public enum Shape { Spark, Glow, Ribbon, Ring }
+
+        public struct LayerInfo
+        {
+            public readonly string Name;
+            public readonly Shape Geometry;
+            public readonly bool Additive;
+            public readonly int BirthRgb, FadeRgb;
+            public readonly double Trail;
+
+            internal LayerInfo(string name, Shape geometry, bool additive, int birthRgb, int fadeRgb, double trail)
+            {
+                Name = name;
+                Geometry = geometry;
+                Additive = additive;
+                BirthRgb = birthRgb;
+                FadeRgb = fadeRgb;
+                Trail = trail;
+            }
+        }
+
+        private static readonly LayerInfo[] Layers = {
+            /* LAYER_INFO_ROWS */
+        };
+
         public static int Count { get { return Data.Length; } }
+        public static int LayerCount { get { return Layers.Length; } }
+
+        public static LayerInfo GetLayer(int index)
+        {
+            return Layers[index];
+        }
 
         public struct Sample
         {
             public int Layer;
             public double X, Y, Z, Size, Progress, Opacity;
+        }
+
+        // Fill a caller-owned buffer from oldest point to newest. No per-call allocation.
+        public static bool TrySampleTrail(int index, double seconds, Sample[] points, int count)
+        {
+            if (points == null || count < 2 || count > points.Length) return false;
+            Sample head;
+            if (!TrySample(index, seconds, out head)) return false;
+            double start = Math.Max(Data[index][1], seconds - Layers[head.Layer].Trail);
+            double step = (seconds - start) / (count - 1);
+            for (int i = 0; i < count - 1; i++)
+                TrySample(index, start + step * i, out points[i]);
+            points[count - 1] = head;
+            return true;
         }
 
         private static double[] Parse(string row)

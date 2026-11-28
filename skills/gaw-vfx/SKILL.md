@@ -10,7 +10,7 @@ Use the stock cast and approved revision at the battle camera before tuning an F
 1. Start with `gaw_vfx_particles` over MCP or run the tool from the GAW bundle with Python 3.10 or later. Choose `sparks` for a moving caster, `aura` for a sustained layer, `burst` for an impact, `cast` for a moving emitter and target burst, or `vortex` for a full spell with spiral ribbons and shockwaves.
 2. Open `preview.html` and scrub to the cue you want to revise. Use the layer checkboxes to isolate the silhouette of each ribbon, the ground ring, or the luminous core. Tune **Turns/sec**, **Spin decay**, and **Trail seconds** to set the direction, slowdown, and length of the ribbons. Change **Lifetime curve** to control when a layer swells and fades. Check all layers together at battle-camera scale and download the revised recipe. Keep the seed fixed between revisions.
 3. In **Emitter timeline**, select a layer and open **Emission timing**. Set when it starts, how long it emits, the burst count, birth rate, and particle life. Click **Apply timing** and scrub the start and end of the cast. The particle lifetime bar shows when the last particle dies.
-4. Integrate GawParticles.cs or particles.json into your own renderer. On FFIX, put new visuals on the existing effect cues. Capture stock and candidate on the same target setup and compare them before promoting a revision.
+4. Export the C# sampler or the legacy Unity mesh adapter for your renderer. On FFIX, put new visuals on the existing effect cues. Capture stock and candidate on the same target setup and compare them before promoting a revision.
 
 Run these commands from the bundle.
 
@@ -54,7 +54,30 @@ The root contains schema_version 1, seed, duration in seconds, and emitters. Eac
 - Set `vortex` to `{"center": [0, 0], "turns": 0.7, "decay": 0.5}` to rotate the flight path around the vertical axis at the given world X and Z. `turns` is the initial signed speed in turns per second. `decay` controls how quickly that spin falls off. Zero decay keeps the spin constant.
 - Set `envelope` to `{"size": [[0, 0.1], [0.4, 1], [1, 1.3]], "opacity": [[0, 0], [0.15, 0.6], [1, 0]]}` to grow and fade a ring. Each channel takes 2 to 16 linearly interpolated keys with strictly increasing ages from 0 to 1. Size multiplies the emitter size and accepts values from 0 to 4. Opacity accepts values from 0 to 1. Either channel can be omitted. The editor offers curve presets and can restore the recipe's original curve.
 
-The preview draws the particle recipe, including its gravity and drag. Engine rendering still needs your material and renderer. GawParticles.TrySample returns layer index, position, size, lifetime progress, and opacity from the same births. Layer colors and blending are in particles.json. The optional time report lets an MCP client check the same pose numerically.
+The preview draws the particle recipe, including its gravity and drag. `GawParticles.TrySample` returns layer index, position, size, lifetime progress, and opacity. `GetLayer` supplies the shape, blend mode, colors, and trail duration. `TrySampleTrail` fills a caller-owned array from the oldest point to the head. The optional time report lets an MCP client check the same pose numerically.
+
+## Export meshes for legacy Unity
+
+    python tools/vfx_particles.py --recipe effect-edited.json --unity-mesh --csharp-id Ward --out-dir ward-native
+
+MCP uses `unity_mesh: true` and `csharp_id: "Ward"` for the same export. Compile `GawParticles.cs` and `GawUnityParticleMesh.cs` together. An assembly can include several effects when each has a distinct ID of up to 48 letters, digits, or underscores. The ID `Ward` produces `GawVfx.Effect_Ward`. Without an ID the namespace is `GawVfx`.
+
+The adapter's factory supplies a fresh Unity `Mesh` for each layer and batch. Attach it to a `MeshFilter` and assign the layer's material. The material should multiply the exported white-alpha shape texture by vertex color, use clamp wrapping, and render strips with backface culling off. Set blend and draw order from the recipe. Legacy Unity batches stay within 65,535 vertices.
+
+```csharp
+var particles = new GawUnityParticleMesh((layer, batch) => {
+    var mesh = new Mesh();
+    var child = new GameObject(GawParticles.GetLayer(layer).Name + "-" + batch);
+    child.transform.SetParent(effectRoot, false);
+    child.layer = effectRoot.gameObject.layer;
+    child.AddComponent<MeshFilter>().sharedMesh = mesh;
+    child.AddComponent<MeshRenderer>().sharedMaterial = layerMaterials[layer];
+    ownedMeshes.Add(mesh);
+    return mesh;
+});
+```
+
+On each battle update, call `particles.Sample(secondsFromCue, worldUnitsPerRecipeUnit, right, up, forward)` with an orthonormal camera basis in the effect root's local space. The host owns the cue, scene depth handling, mesh lifetime, and materials. Call `Clear()` when a cue is canceled. Destroy the child objects and their meshes when the effect is disposed.
 
 
 ## Add floor contacts
