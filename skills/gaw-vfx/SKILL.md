@@ -9,13 +9,21 @@ Use the stock cast and approved revision at the battle camera before tuning an F
 
 1. Start with `gaw_vfx_particles` over MCP or run the tool from the GAW bundle with Python 3.10 or later. Choose `sparks` for a moving caster, `aura` for a sustained layer, `burst` for an impact, `cast` for a moving emitter and target burst, or `vortex` for a full spell with spiral ribbons and shockwaves.
 2. Open `preview.html` and scrub to the cue you want to revise. Use the layer checkboxes to isolate the silhouette of each ribbon, the ground ring, or the luminous core. Tune **Turns/sec**, **Spin decay**, and **Trail seconds** to set the direction, slowdown, and length of the ribbons. Change **Lifetime curve** to control when a layer swells and fades. Check all layers together at battle-camera scale and download the revised recipe. Keep the seed fixed between revisions.
-3. Edit effect.json to change emission timing, rate, lifetime, or the emitter path. Build into a new output folder. Check the peak active count. Then play the effect at the intended camera distance and pause at the end to see whether any particles outlast the cue.
+3. In **Emitter timeline**, select a layer and open **Emission timing**. Set when it starts, how long it emits, the burst count, birth rate, and particle life. Click **Apply timing** and scrub the start and end of the cast. The particle lifetime bar shows when the last particle dies.
 4. Integrate GawParticles.cs or particles.json into your own renderer. On FFIX, put new visuals on the existing effect cues. Capture stock and candidate on the same target setup and compare them before promoting a revision.
 
 Run these commands from the bundle.
 
     python tools/vfx_particles.py --preset vortex --out-dir vortex-study
     python tools/vfx_particles.py --recipe effect-edited.json --time 1.42 --emitter spiral-ribbon-1 --out-dir vortex-review
+
+## Edit layers and lifetime keys
+
+Click a timeline track to select its layer and scrub to that time. With the track focused, press Enter to jump to its start. **Add layer** starts a new burst near the playhead. A fixed layer has editable world-space origin fields. Changing a moving layer's duration stretches its existing path in time. Edit the path's waypoints in the recipe to change its shape.
+
+Under **Edit lifetime keys**, choose **Size** or **Opacity**. Enter normalized ages and values, then click **Apply curve**. Endpoints stay at ages 0 and 1. **Custom keys** restores the last applied edit for the layer, and **Recipe curve** restores its opening curve when present.
+
+Download the recipe after applying your changes. Rebuild it in a new output folder with `gaw_vfx_particles` or the CLI to update the C# sampler and check the peak particle count. The preview and CLI rebuild from the same seed.
 
 ## Inspect bloom in the live preview
 

@@ -62,6 +62,8 @@ Pass an optional `strokes` path to a Paint and Clone recipe at the full scene si
 
 Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, `cast`, or `vortex`) or a project-relative `recipe`, plus a new `output` directory. Optional `time` reports position, size, and opacity for up to 32 active particles at that time in seconds. Set `emitter` to sample a named layer. The bundle contains the editable recipe, baked particle births, a browser editor, a C# sampler, and a report with total and peak active particles. [Authoring workflow and recipe fields](../skills/gaw-vfx/SKILL.md)
 
+The browser timeline saves layer additions, timing edits, and custom size and opacity keys in **Download recipe**. Pass that file as `recipe` to rebuild the edited effect and its C# sampler through MCP. [Timeline and lifetime keys](../skills/gaw-vfx/SKILL.md#edit-layers-and-lifetime-keys)
+
 The `vortex` preset layers tapered ribbons, glows, embers, and shockwave rings. Recipes can use `ribbon` and `ring` styles, `vortex` for signed spin around a world-space center, and `envelope` for size and opacity over normalized particle age. [Recipe fields](../skills/gaw-vfx/SKILL.md#recipe)
 
 Optional `preview_renderer` opens the HTML editor in `canvas` (default) or `webgpu`. Set `preview_bloom` from 0 to 2 to choose the initial WebGPU bloom strength. These settings apply to the live preview. [WebGPU preview](../skills/gaw-vfx/SKILL.md#inspect-bloom-in-the-live-preview)

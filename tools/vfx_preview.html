@@ -52,6 +52,33 @@ aside input[type=number] { width: 86px; padding: 4px; }
 aside input[type=color] { padding: 0; width: 46px; height: 26px; }
 #layers { display: flex; flex-wrap: wrap; padding: 0 12px 10px; gap: 14px; }
 #layers label { display: inline-flex; align-items: center; gap: 4px; }
+#timeline { border-top: 1px solid var(--line); padding: 12px; }
+#timeline summary, aside summary { cursor: pointer; }
+.timeline-head, .timeline-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 9px 0; }
+.timeline-legend { display: flex; gap: 12px; color: var(--text-muted); font-size: .82rem; }
+.timeline-legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 5px; background: #4a676e; }
+.timeline-legend span:first-child::before { background: #8ddaca; }
+.timeline-row, .timeline-ruler { display: grid; grid-template-columns: minmax(88px, 24%) minmax(0, 1fr); gap: 8px; align-items: center; }
+.timeline-ruler { color: var(--text-muted); font-size: .78rem; }
+.timeline-ruler span { grid-column: 2; display: flex; justify-content: space-between; }
+#timeline-rows { display: grid; gap: 4px; max-height: 288px; overflow: auto; }
+.timeline-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; padding: 4px 7px; }
+.timeline-name[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.timeline-track { position: relative; min-height: 28px; background: #121b20; padding: 0; }
+.timeline-track::after { content: ""; position: absolute; inset: 0 auto 0 var(--playhead, 0%); width: 1px; background: #eaf3f0; }
+.timeline-life, .timeline-emission { position: absolute; border-radius: 2px; pointer-events: none; }
+.timeline-life { top: 7px; height: 12px; background: #4a676e; }
+.timeline-emission { top: 7px; height: 12px; min-width: 2px; background: #8ddaca; }
+.timeline-emission[hidden] { display: none; }
+#timing-editor, #curve-editor { margin-top: 12px; }
+#emitter-name { min-width: 0; width: 144px; }
+#timing-status, #curve-status { white-space: normal; font-size: .82rem; display: block; }
+#curve-graph { aspect-ratio: auto; height: 82px; margin: 8px 0; border: 1px solid var(--line); border-radius: 4px; }
+.curve-row { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr) 32px; column-gap: 5px; align-items: center; margin: 4px 0; }
+.curve-row input[type=number] { width: 100%; }
+.curve-row button { padding: 2px; }
+.curve-head { color: var(--text-muted); font-size: .78rem; }
+button:disabled { opacity: .55; cursor: default; }
 .help { color: var(--text-muted); line-height: 1.4; font-size: .875rem; }
 @media (max-width: 760px) { body { padding: 12px; } main { grid-template-columns: 1fr; } }
 </style>
@@ -107,6 +134,15 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
         </div>
         <output id="renderer-status" role="status"></output>
         <div id="layers" aria-label="Visible layers"></div>
+        <details id="timeline" open>
+            <summary>Emitter timeline</summary>
+            <div class="timeline-head">
+                <button id="add-emitter">Add layer</button>
+                <div class="timeline-legend"><span>Emission</span><span>Particle lifetime</span></div>
+            </div>
+            <div class="timeline-ruler"><span>0 s <output id="timeline-end"></output></span></div>
+            <div id="timeline-rows" aria-label="Emitter tracks"></div>
+        </details>
     </section>
     <aside>
         <h2>Edit emitter</h2>
@@ -140,6 +176,28 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
             </div>
         </details>
         <label>Layer <select id="emitter"></select></label>
+        <details id="timing-editor">
+            <summary>Emission timing</summary>
+            <form id="timing-form">
+                <label>Name <input type="text" id="emitter-name" required maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9_\-]{0,47}"></label>
+                <label>Start (s) <input type="number" id="emitter-start" min="0" step="any" required></label>
+                <label>Duration (s) <input type="number" id="emitter-duration" min="0" step="any" required></label>
+                <label>Burst count <input type="number" id="emitter-burst" min="0" step="1" required></label>
+                <label>Births per second <input type="number" id="emitter-rate" min="0" max="1000" step="any" required></label>
+                <label>Min life (s) <input type="number" id="emitter-life-min" min="0.01" max="8" step="any" required></label>
+                <label>Max life (s) <input type="number" id="emitter-life-max" min="0.01" max="8" step="any" required></label>
+                <div id="emitter-origin">
+                    <label>Origin X <input type="number" id="emitter-x" min="-1000" max="1000" step="any" required></label>
+                    <label>Origin Y <input type="number" id="emitter-y" min="-1000" max="1000" step="any" required></label>
+                    <label>Origin Z <input type="number" id="emitter-z" min="-1000" max="1000" step="any" required></label>
+                </div>
+                <div class="timeline-actions">
+                    <button id="apply-timing" type="submit">Apply timing</button>
+                    <button id="remove-emitter" type="button">Remove layer</button>
+                </div>
+                <output id="timing-status" role="status"></output>
+            </form>
+        </details>
         <fieldset><legend>Physics</legend>
             <label>Gravity X <input id="gx" type="number" step="any" min="-1000" max="1000"></label>
             <label>Gravity Y <input id="gy" type="number" step="any" min="-1000" max="1000"></label>
@@ -168,19 +226,35 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
                 <select id="envelope">
                     <option value="default">Fade</option><option value="rise">Rise and fade</option>
                     <option value="pulse">Impact pulse</option><option value="recipe">Recipe curve</option>
+                    <option value="custom">Custom keys</option>
                 </select>
             </label>
+            <details id="curve-editor">
+                <summary>Edit lifetime keys</summary>
+                <label>Channel
+                    <select id="curve-channel"><option value="size">Size</option><option value="opacity">Opacity</option></select>
+                </label>
+                <canvas id="curve-graph" width="318" height="108" role="img" aria-label="Lifetime curve"></canvas>
+                <div class="curve-row curve-head" aria-hidden="true"><span>Age (0–1)</span><span>Value</span></div>
+                <div id="curve-keys"></div>
+                <div class="timeline-actions">
+                    <button id="add-curve-key">Add key</button>
+                    <button id="apply-curve">Apply curve</button>
+                </div>
+                <output id="curve-status" role="status"></output>
+            </details>
             <label>Birth color <input id="birth-color" type="color"></label>
             <label>Fade color <input id="fade-color" type="color"></label>
             <label>Blend <select id="blend"><option value="add">Additive</option><option value="alpha">Alpha</option></select></label>
         </fieldset>
-        <p class="help">Download the edited recipe and rebuild to export its C# sampler. Set birth rate and the emitter path in the recipe.</p>
+        <p class="help">Download the edited recipe and rebuild to export its C# sampler. Edit a moving emitter's waypoints in the recipe.</p>
     </aside>
 </main>
 <script type="application/json" id="effect-data"><!-- EFFECT_DATA --></script>
 <script>
 /* WORKSHOP_RENDERER */
 /* WORKSHOP_GPU */
+/* WORKSHOP_BIRTHS */
 </script>
 <script>
 "use strict";
@@ -290,7 +364,7 @@ async function selectRenderer(value) {
         rendererSelect.disabled = true;
         $("renderer-status").value = "Starting WebGPU…";
         try {
-            gpu = await VfxGpu.start(gpuCanvas, effect.particles.length, rendererLost);
+            gpu = await VfxGpu.start(gpuCanvas, effect.limits.particles, rendererLost);
         } catch (error) {
             showRenderer(false, "WebGPU could not start. Using Canvas.");
             console.warn(error);
@@ -330,6 +404,7 @@ const floorFields = ["floor-height", "floor-bounce", "floor-friction"];
 const vortexFields = ["vortex-x", "vortex-z", "vortex-turns", "vortex-decay"];
 const originalCurves = recipe.emitters.map(layer => layer.envelope);
 const curveChoices = originalCurves.map(curve => curve ? "recipe" : "default");
+const customCurves = recipe.emitters.map(() => null);
 const curves = {
     rise: {size: [[0, .22], [.25, 1], [.62, .82], [1, .05]], opacity: [[0, 0], [.2, 1], [.78, .62], [1, 0]]},
     pulse: {size: [[0, .32], [.13, 1.3], [1, .5]], opacity: [[0, 0], [.12, 1], [.36, .48], [1, 0]]},
@@ -341,40 +416,50 @@ function showFloor(index) {
     $("floor-count").value = contacts + (contacts === 1 ? " impact" : " impacts");
 }
 
-for (const [index, layer] of effect.layers.entries()) {
-    settings.add(new Option(layer.name, index));
-    const label = document.createElement("label");
-    const check = document.createElement("input");
-    check.type = "checkbox";
-    check.checked = true;
-    check.addEventListener("change", () => {
-        visible[index] = check.checked;
-        gpuFrame = null;
-    });
-    label.append(check, layer.name);
-    $("layers").append(label);
+function refreshLayerControls(selected) {
+    settings.replaceChildren();
+    $("layers").replaceChildren();
+    for (const [index, layer] of recipe.emitters.entries()) {
+        settings.add(new Option(layer.name, index));
+        const label = document.createElement("label");
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.checked = visible[index];
+        check.addEventListener("change", () => {
+            visible[index] = check.checked;
+            gpuFrame = null;
+        });
+        label.append(check, layer.name);
+        $("layers").append(label);
+    }
+    settings.value = selected;
+    refreshTimeline();
+    editFields();
 }
 function editFields() {
-    const layer = layerAt(+settings.value);
+    const index = +settings.value;
+    const layer = layerAt(index);
     const vals = [...(layer.gravity ?? [0, 0, 0]), layer.drag ?? 0,
                   layer.size, ...layer.color, layer.blend ?? "add", layer.style ?? "spark", layer.trail ?? .037];
     fields.forEach((id, i) => { $(id).value = vals[i]; });
     $("floor-enabled").checked = !!layer.floor;
     const floor = layer.floor ?? {height: 0, restitution: .45, friction: .25};
     floorFields.forEach((id, i) => { $(id).value = [floor.height, floor.restitution, floor.friction][i]; });
-    showFloor(+settings.value);
+    showFloor(index);
     $("vortex-enabled").checked = !!layer.vortex;
     $("vortex-settings").hidden = !layer.vortex;
     const vortex = layer.vortex ?? {center: [0, 0], turns: .7, decay: .5};
     const vortexValues = [...vortex.center, vortex.turns, vortex.decay];
     vortexFields.forEach((id, i) => { $(id).value = vortexValues[i]; });
-    $("envelope").value = curveChoices[+settings.value];
-    $("envelope").querySelector('option[value="recipe"]').disabled = !originalCurves[+settings.value];
+    updateCurveChoice(index);
+    showTiming(index);
+    showCurveKeys();
 }
+/* WORKSHOP_AUTHORING */
 settings.addEventListener("change", editFields);
-editFields();
+refreshLayerControls(0);
 
-for (const id of [...fields, ...floorFields, ...vortexFields, "floor-enabled", "vortex-enabled", "envelope"]) {
+for (const id of [...fields, ...floorFields, ...vortexFields, "floor-enabled", "vortex-enabled"]) {
     $(id).addEventListener("input", () => {
         const enabled = $("floor-enabled").checked;
         $("floor-settings").hidden = !enabled;
@@ -403,11 +488,6 @@ for (const id of [...fields, ...floorFields, ...vortexFields, "floor-enabled", "
         } else {
             delete layer.vortex;
         }
-        const choice = $("envelope").value;
-        const envelope = choice === "recipe" ? originalCurves[index] : curves[choice];
-        curveChoices[index] = choice;
-        if (envelope) layer.envelope = envelope;
-        else delete layer.envelope;
         VfxRender.updateFlight(effect, index);
         showFloor(index);
         bounds = VfxRender.bounds(effect);
@@ -416,11 +496,12 @@ for (const id of [...fields, ...floorFields, ...vortexFields, "floor-enabled", "
 }
 $("time").max = effect.duration;
 $("time").value = 0;
-$("time").addEventListener("input", () => {
-    time = Number($("time").value);
+function seekTo(seconds) {
+    time = Math.max(0, Math.min(effect.duration, seconds));
     playing = false;
     $("play").textContent = "Play";
-});
+}
+$("time").addEventListener("input", () => seekTo(Number($("time").value)));
 $("play").addEventListener("click", () => {
     playing = !playing;
     $("play").textContent = playing ? "Pause" : "Play";
@@ -500,6 +581,7 @@ function draw() {
     $("clock").value = time.toFixed(3) + " s";
     $("count").value = active + " active";
     $("time").value = time;
+    $("timeline").style.setProperty("--playhead", 100 * time / effect.duration + "%");
 }
 function syncReference(speed) {
     if (!stockUrl || !Number.isFinite(stock.duration)) return;
