@@ -138,6 +138,50 @@ def uv_mask_fixture(root, width=8, height=4):
 
 class McpTest(unittest.TestCase):
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_sculpt_replays_a_local_welded_edit_and_preserves_skin_and_clips(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            stock = skinned_fixture(runpy.run_path(str(FIXTURE))["model_bytes"]())
+            (root / "stock.glb").write_bytes(stock)
+            meta_len = struct.unpack_from("<I", stock, 12)[0]
+            multi = json.loads(stock[20:20 + meta_len])
+            multi["meshes"].append({**multi["meshes"][0], "name": "Welded neighbor"})
+            meta = json.dumps(multi, separators=(",", ":")).encode()
+            meta += b" " * (-len(meta) % 4)
+            chunk = stock[20 + meta_len:]
+            (root / "shared.glb").write_bytes(
+                struct.pack("<4sIIII", b"glTF", 2, 20 + len(meta) + len(chunk), len(meta), 0x4E4F534A) + meta + chunk
+            )
+            recipe = {"schema_version": 1, "steps": [{
+                "kind": "brush", "center": [-1, -1, 1], "radius": 0.3, "meshes": [0],
+                "brush": {"mode": "grab", "offset": [0, 0.2, 0]},
+            }]}
+            (root / "edit.json").write_text(json.dumps(recipe), encoding="utf-8")
+            stale = {"schema_version": 1, "steps": [{"kind": "vertices", "changes": [
+                {"anchor": [0, 0], "from": [0, 0, 0], "to": [1, 1, 1]},
+            ]}]}
+            (root / "stale.json").write_text(json.dumps(stale), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_sculpt", model="stock.glb", recipe="edit.json", output="edit"),
+                call(2, "gaw_sculpt", model="stock.glb", recipe="edit/sculpt.json", output="replay"),
+                call(3, "gaw_sculpt", model="stock.glb", recipe="stale.json", output="stale"),
+                call(4, "gaw_clips", model="edit/edited.glb", clip="Fixture move"),
+                call(5, "gaw_sculpt", model="shared.glb", recipe="edit.json", output="locked"),
+            ], NATIVE)
+            report = replies[1]["result"]["structuredContent"]["report"]
+            self.assertEqual(report["moved_groups"], 1)
+            self.assertEqual(report["moved_vertices"], 3)
+            self.assertTrue(report["non_shape_data_verified"])
+            self.assertEqual(report["collapsed_triangles"], 0)
+            self.assertEqual((root / "edit/edited.glb").read_bytes(), (root / "replay/edited.glb").read_bytes())
+            self.assertEqual((root / "stock.glb").read_bytes(), stock)
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "stale").exists())
+            self.assertFalse(replies[4]["result"].get("isError"), replies[4])
+            self.assertTrue(replies[5]["result"]["isError"], replies[5])
+            self.assertFalse((root / "locked").exists())
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_texture_uv_mask_locks_shared_and_filtered_texels(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -377,7 +421,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 45)
+            self.assertEqual(self.check_tool_schema(root), 46)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

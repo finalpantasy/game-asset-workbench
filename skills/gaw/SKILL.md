@@ -18,6 +18,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Align front and side character artwork and measure sections | `character-references` | `references/character-references.md` |
 | Color-match and composite a masked repaint into a scene PNG | `scene-patch` | `references/scene-patch.md` |
 | Assemble a rig and editable layers around calibrated references | `character-scene` | `references/character-references.md` |
+| Replay localized bind-pose brushes or exchange a desktop shape edit | `sculpt` | `references/mark-and-fix.md#shape-recipes` |
 | Draw or replay masked paint and clone strokes on a texture atlas | `textures paint` | `references/texture-paint.md` |
 | Build a mesh-specific atlas mask and see which material uses block texels | `textures uv-mask` | `references/texture-paint.md#make-a-mask-from-a-glb` |
 | Locate body crossings with face, hair, and armor at rest and during an action | `character-layer-check` | `references/character-references.md` |

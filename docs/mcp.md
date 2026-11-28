@@ -58,6 +58,8 @@ Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in
 
 ## Rigging and character export
 
+Call `gaw_sculpt` with a project-relative `model`, `recipe`, and new `output` folder. It returns the edited GLB, a replay recipe, and a report covering changed vertices, triangle facing, and preserved asset data. The same recipe opens in the Mark & Fix desktop editor. [Brush schema and desktop controls](../skills/gaw/references/mark-and-fix.md#shape-recipes)
+
 1. Run `gaw_weights` with a candidate `model`, a skinned `reference`, and a new `output` folder. Set `adopt_skeleton` for a bare mesh and look for `weighted.glb` and `weights.json` in the output.
 2. Use `gaw_deform_check` on the weighted GLB and its reference. A check that finds a problem returns exit code 1, `report.pass` set to false, and the review sheets. In the desktop app, use **Compare → Review candidate → Check deformation**.
 3. Export with `gaw_fbx` and look for `report.passed` in the readback. The output includes the FBX, textures, and images comparing the export and source from matched views.
