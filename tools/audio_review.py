@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 AUDIO_EXTENSIONS = {".aif", ".aiff", ".flac", ".mp3", ".ogg", ".opus", ".wav"}
 TIMEOUT_SECONDS = 600
 FAD_MODEL = "encodec-emb"
+AUDIO_FORMATS = "aiff,flac,mp3,ogg,wav"
 
 
 def run(program, args, cwd):
@@ -61,12 +62,15 @@ def loop_candidates(result, limit):
     return pairs[:limit]
 
 
+def probe_audio(program, source, entries, workspace):
+    result = run(program, ["-v", "error", "-protocol_whitelist", "file,pipe",
+                           "-format_whitelist", AUDIO_FORMATS, "-select_streams", "a:0",
+                           "-show_entries", entries, "-of", "json", source], workspace)
+    return json.loads(result.stdout)
+
+
 def tagged_pair(args, source, workspace):
-    result = run(args.ffprobe, ["-v", "error", "-protocol_whitelist", "file,pipe",
-                               "-format_whitelist", "aiff,flac,mp3,ogg,wav",
-                               "-select_streams", "a:0", "-show_entries",
-                               "stream_tags:format_tags", "-of", "json", source], workspace)
-    metadata = json.loads(result.stdout)
+    metadata = probe_audio(args.ffprobe, source, "stream_tags:format_tags", workspace)
     tables = [metadata.get("format", {}), *metadata.get("streams", [])]
     positions = {}
     for tag in ("loopstart", "loopend"):
@@ -80,6 +84,36 @@ def tagged_pair(args, source, workspace):
         positions[tag] = int(value)
     return {"start_sample": positions["loopstart"],
             "end_sample": positions["loopend"] + int(args.end_inclusive)}
+
+
+def decode_pcm(program, source, output, sample_rate=None):
+    rate = ["-ar", sample_rate] if sample_rate else []
+    run(program, ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+                  "-format_whitelist", AUDIO_FORMATS, "-threads", "2", "-i", source,
+                  "-map", "0:a:0", *rate, "-c:a", "pcm_s24le", output], output.parent)
+
+
+def selected_loop(args, source, workspace):
+    if (args.start is None) != (args.end is None):
+        raise ValueError("Pass both --start and --end")
+    if args.tags and args.start is not None:
+        raise ValueError("Use --tags or explicit points")
+    if args.end_inclusive and not (args.tags or args.end is not None):
+        raise ValueError("--end-inclusive requires tagged or explicit points")
+    if args.tags:
+        return tagged_pair(args, source, workspace)
+    if args.start is not None:
+        return {"start_sample": args.start, "end_sample": args.end + int(args.end_inclusive)}
+    return None
+
+
+def loop_options(parser):
+    parser.add_argument("--start", type=int, help="Start sample frame, inclusive")
+    parser.add_argument("--end", type=int, help="End sample frame, exclusive")
+    parser.add_argument("--tags", action="store_true", help="Read LoopStart and LoopEnd audio tags")
+    parser.add_argument("--end-inclusive", action="store_true",
+                        help="Treat a supplied end as the last playable frame")
+    parser.add_argument("--preview", type=Path, help="New WAV with up to two seconds on each side")
 
 
 def sample_frames(raw, channels):
@@ -129,23 +163,14 @@ def write_preview(wav, pair, path):
 
 def loop(args, workspace):
     source = audio_file(args.audio)
-    if (args.start is None) != (args.end is None):
-        raise ValueError("Pass both --start and --end, or omit both to look for loop points")
-    if args.tags and args.start is not None:
-        raise ValueError("Use --tags or explicit points")
-    if args.end_inclusive and not (args.tags or args.end is not None):
-        raise ValueError("--end-inclusive requires tagged or explicit points")
+    pair = selected_loop(args, source, workspace)
     if args.preview and (args.preview.suffix.lower() != ".wav" or args.preview.exists()):
         raise ValueError("Preview must be a new .wav file")
     decoded = workspace / "track.wav"
-    run(args.ffmpeg, ["-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
-                      "-format_whitelist", "aiff,flac,mp3,ogg,wav", "-threads", "2",
-                      "-i", source, "-map", "0:a:0", "-c:a", "pcm_s24le", decoded], workspace)
-    if args.tags:
-        mode, pairs = "tagged_loop", [tagged_pair(args, source, workspace)]
-    elif args.start is not None:
-        mode = "specified_loop"
-        pairs = [{"start_sample": args.start, "end_sample": args.end + int(args.end_inclusive)}]
+    decode_pcm(args.ffmpeg, source, decoded)
+    if pair is not None:
+        mode = "tagged_loop" if args.tags else "specified_loop"
+        pairs = [pair]
     else:
         mode = "suggested_loops"
         result = run(args.pymusiclooper, ["export-points", "--path", decoded, "--fmt", "SAMPLES",
@@ -232,13 +257,8 @@ def main(argv=None):
     actions = parser.add_subparsers(dest="action", required=True)
     loop_args = actions.add_parser("loop", help="Review a known loop or get PyMusicLooper suggestions")
     loop_args.add_argument("audio", type=Path)
-    loop_args.add_argument("--start", type=int, help="Start sample frame, inclusive")
-    loop_args.add_argument("--end", type=int, help="End sample frame, exclusive")
-    loop_args.add_argument("--tags", action="store_true", help="Read LoopStart and LoopEnd audio tags")
-    loop_args.add_argument("--end-inclusive", action="store_true",
-                           help="Treat a supplied end as the last playable frame")
+    loop_options(loop_args)
     loop_args.add_argument("--candidates", type=positive_integer, default=5)
-    loop_args.add_argument("--preview", type=Path, help="New WAV with up to two seconds on each side")
     loop_args.add_argument("--ffmpeg", default="ffmpeg")
     loop_args.add_argument("--ffprobe", default="ffprobe")
     loop_args.add_argument("--pymusiclooper", default="pymusiclooper")
