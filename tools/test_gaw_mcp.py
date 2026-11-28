@@ -83,6 +83,34 @@ def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
 
 class McpTest(unittest.TestCase):
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_scene_patch_fits_a_crop_and_cleans_connected_edges(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            png(root / "source.png", 6, [80, 50, 30, 255] * 12, 4, 3)
+            edge = [36, 135, 70, 255, 230, 15, 190, 128, 255, 0, 255, 0]
+            png(root / "replacement.png", 6, edge * 2, 3, 2)
+            png(root / "mask.png", 0, [255, 255], 1, 2)
+            job = dict(source="source.png", patch="replacement.png", mask="mask.png",
+                       at="3,1", fit="1,2", defringe=1, strength=0)
+            replies = self.exchange(root, [
+                call(1, "gaw_scene_patch", output="fixed", **job),
+                call(2, "gaw_scene_patch", output="overflow", **{**job, "fit": "999999999,2"}),
+                call(3, "gaw_scene_patch", output="wrong-mask", **{**job, "at": "0,0", "fit": "2,2"}),
+                call(4, "gaw_scene_patch", output="wrong-radius", **{**job, "defringe": 65}),
+            ], NATIVE)
+            report = replies[1]["result"]["structuredContent"]["report"]
+            self.assertEqual(report["replacement_size"], [3, 2])
+            self.assertEqual(report["patch_size"], [1, 2])
+            self.assertEqual(report["edge_pixels_cleaned"], 2)
+            self.assertEqual(report["protected_pixels"], 10)
+            self.assertTrue(report["readback_verified"])
+            self.assertEqual(struct.unpack_from(">II", (root / "fixed/scene.png").read_bytes(), 16), (4, 3))
+            self.assertEqual(struct.unpack_from(">II", (root / "fixed/mask.png").read_bytes(), 16), (1, 2))
+            for ident, name in [(2, "overflow"), (3, "wrong-mask"), (4, "wrong-radius")]:
+                self.assertTrue(replies[ident]["result"]["isError"], replies[ident])
+                self.assertFalse((root / name).exists())
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_scene_patch_exports_pixels_and_a_replayable_mask(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

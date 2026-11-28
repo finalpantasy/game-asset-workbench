@@ -33,7 +33,7 @@ Use `gaw_character_scene` with the exported `references` folder and a rigged `bo
 
 ## Scene Patch
 
-Use `gaw_scene_patch` to review a generated replacement against the original scene. Supply project-relative PNG paths. `at` gives the patch's top-left position. The grayscale mask can match the source canvas or the replacement.
+Use `gaw_scene_patch` to review a generated replacement against the original scene. Supply project-relative PNG paths. `at` gives the top-left position, and optional `fit` gives the placed width and height. The grayscale mask can match the source canvas or the placed patch.
 
 ```json
 {
@@ -41,12 +41,14 @@ Use `gaw_scene_patch` to review a generated replacement against the original sce
   "patch": "replacement.png",
   "mask": "selection.png",
   "at": "160,84",
+  "fit": "240,128",
+  "defringe": 3,
   "strength": 0.8,
   "output": "review-01"
 }
 ```
 
-Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in their respective image coordinates. The report includes the applied Lab chroma shift and confirms the exported PNG preserved the source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
+Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB in the replacement, with an optional radius from 0 to 64 input pixels. The report includes the placed size, cleaned edge pixel count, and chroma adjustment, and verifies source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
 
 ## Rigging and character export
 

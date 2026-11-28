@@ -189,7 +189,7 @@ file.glb defaults to the stock export; --parts defaults to the UV kit's parts fo
 const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
-    "--at", "--strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
+    "--at", "--strength", "--fit", "--defringe", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
     "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];

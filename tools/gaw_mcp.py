@@ -93,11 +93,12 @@ BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("te
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
 TOOLS = {
-    "gaw_scene_patch": Tool("Place a masked PNG patch, match the scene chroma, and verify preserved pixels and alpha.",
+    "gaw_scene_patch": Tool("Fit and defringe a masked PNG replacement, match scene chroma, and verify preserved pixels and alpha.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
         Field("output", "new_dir", "--out-dir"), *options("number", "strength"),
-        *options("text", "at", "source-sample", "patch-sample"),
+        *options("text", "at", "fit", "source-sample", "patch-sample"),
+        *options("int", "defringe"),
     ), report_file="scene-patch.json"),
     "gaw_texture_mask_check": Tool("Check a painted PNG against its Mark & Fix mask.", "gaw",
                                    ("textures", "check", "--json"), (
