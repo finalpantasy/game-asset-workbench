@@ -21,6 +21,8 @@ mod terrainpage;
 mod referencepage;
 #[path = "scenepatchpage.rs"]
 mod scenepatchpage;
+#[path = "texturepaintpage.rs"]
+mod texturepaintpage;
 #[path = "compareview.rs"]
 mod compareview;
 use compareview::CompareLayout;
@@ -42,6 +44,7 @@ enum Page {
     Terrain,
     References,
     ScenePatch,
+    TexturePaint,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -200,6 +203,7 @@ struct App {
     terrain: terrainpage::TerrainPage,
     references: referencepage::ReferencePage,
     scene_patch: scenepatchpage::PatchPage,
+    texture_paint: texturepaintpage::PaintPage,
 }
 
 fn show_swap_mask_report(
@@ -290,7 +294,8 @@ pub fn run(args: &Args) -> Result<(), String> {
         Some("terrain") => Page::Terrain,
         Some("references") => Page::References,
         Some("scene-patch") => Page::ScenePatch,
-        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap, mark, terrain, references or scene-patch")),
+        Some("texture-paint") => Page::TexturePaint,
+        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap, mark, terrain, references, scene-patch or texture-paint")),
         None if positional.is_some() && args.opt("--b").is_none() => Page::Inspect,
         None => Page::Compare,
     };
@@ -350,6 +355,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         _ => return Err("Use --page references --layer-scene FILE --layer-out NEW on a separate launch".into()),
     };
     let patch_args = (page == Page::ScenePatch).then(|| Args(args.0.clone()));
+    let paint_args = (page == Page::TexturePaint).then(|| Args(args.0.clone()));
     let inspect_path = model_input.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
     let (screenshot_tx, screenshot_rx) = channel();
@@ -453,6 +459,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         terrain: terrainpage::TerrainPage::default(),
         references: referencepage::ReferencePage::default(),
         scene_patch: scenepatchpage::PatchPage::new(),
+        texture_paint: texturepaintpage::PaintPage::default(),
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 940.0]).with_min_inner_size([1100.0, 640.0]).with_title("GAW — Game Asset Workshop"),
@@ -476,6 +483,9 @@ pub fn run(args: &Args) -> Result<(), String> {
             }
             if let Some(args) = patch_args {
                 app.scene_patch.startup(&cc.egui_ctx, &args).map_err(std::io::Error::other)?;
+            }
+            if let Some(args) = paint_args {
+                app.texture_paint.startup(&cc.egui_ctx, &args).map_err(std::io::Error::other)?;
             }
             Ok(Box::new(app))
         }),
@@ -576,7 +586,7 @@ impl App {
                     self.terrain.open(ctx, path);
                 }
             }
-            Page::References | Page::ScenePatch => {}
+            Page::References | Page::ScenePatch | Page::TexturePaint => {}
         }
     }
 
@@ -781,6 +791,7 @@ impl App {
                 Page::Terrain => self.terrain.browse(ctx),
                 Page::References => self.references.browse(ctx, 0),
                 Page::ScenePatch => self.scene_patch.browse(ctx, 0),
+                Page::TexturePaint => self.texture_paint.browse(ctx),
                 Page::Compare => self.browse(ctx, Slot::B),
                 _ => self.browse(ctx, Slot::Inspect),
             }
@@ -818,6 +829,7 @@ impl App {
                 (Page::Terrain, "▧", "Terrain", "Review a heightfield and its artifact overlay"),
                 (Page::References, "⊕", "References", "Align and measure front and side character artwork"),
                 (Page::ScenePatch, "▣", "Scene Patch", "Mask and color-match a replacement in a scene"),
+                (Page::TexturePaint, "✎", "Texture Paint", "Paint and clone within a saved atlas mask"),
             ];
             for (page, icon, label, tip) in items {
                 let sel = page == self.page;
@@ -885,18 +897,20 @@ impl App {
                     ui.label(RichText::new(self.references.status_hint()).color(theme::WEAK).size(12.5));
                 } else if self.page == Page::ScenePatch {
                     ui.label(RichText::new("Ctrl+O · Open source scene").color(theme::WEAK).size(12.5));
+                } else if self.page == Page::TexturePaint {
+                    ui.label(RichText::new("Ctrl+O · Open source atlas").color(theme::WEAK).size(12.5));
                 } else if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(theme::RED).size(12.5));
                 } else {
                     ui.label(RichText::new(&self.hint).color(theme::WEAK).size(12.5));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if matches!(self.page, Page::Mark | Page::ScenePatch) {
+                    if matches!(self.page, Page::Mark | Page::ScenePatch | Page::TexturePaint) {
                         pill(ui, "Edits save to new files only", theme::GREEN);
                     } else {
                         pill(ui, "Read-only: files are never changed", theme::GREEN);
                     }
-                    if let Some(e) = self.parts_error.as_ref().filter(|_| !matches!(self.page, Page::Terrain | Page::References | Page::ScenePatch)) {
+                    if let Some(e) = self.parts_error.as_ref().filter(|_| !matches!(self.page, Page::Terrain | Page::References | Page::ScenePatch | Page::TexturePaint)) {
                         pill(ui, "Part names unavailable", theme::RED).on_hover_text(e.as_str());
                     }
                 });
@@ -2627,9 +2641,15 @@ impl App {
                 return;
             }
         }
+        if self.page == Page::TexturePaint {
+            if let Some(error) = self.texture_paint.error() {
+                self.finish_screenshot(ctx, Err(error.to_owned()));
+                return;
+            }
+        }
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.busy()) || (self.page == Page::ScenePatch && self.scene_patch.busy());
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy()) || (self.page == Page::References && self.references.busy()) || (self.page == Page::ScenePatch && self.scene_patch.busy()) || (self.page == Page::TexturePaint && self.texture_paint.busy());
         if busy {
             self.settled = 0;
         } else {
@@ -2679,6 +2699,11 @@ impl App {
                     println!("{summary}");
                 }
             }
+            if self.page == Page::TexturePaint {
+                if let Some(summary) = self.texture_paint.summary() {
+                    println!("{summary}");
+                }
+            }
             if self.page == Page::Compare {
                 if let Some(review) = &self.review {
                     let locks = match &review.locks { ReviewCheck::Missing(_) => "missing", ReviewCheck::Passed(_) => "passed", ReviewCheck::Failed(_) => "failed" };
@@ -2697,6 +2722,7 @@ impl App {
         } else if self.frames > 6000 && self.review_worker.is_none()
             && !(self.page == Page::References && self.references.busy())
             && !(self.page == Page::ScenePatch && self.scene_patch.busy())
+            && !(self.page == Page::TexturePaint && self.texture_paint.busy())
 
             && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))
             && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
@@ -2725,6 +2751,7 @@ impl eframe::App for App {
             Page::Terrain => self.terrain.show(ctx),
             Page::References => self.references.show(ctx),
             Page::ScenePatch => self.scene_patch.show(ctx),
+            Page::TexturePaint => self.texture_paint.show(ctx),
         }
         self.help_window(ctx);
         self.screenshot_step(ctx);

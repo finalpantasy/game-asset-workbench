@@ -84,6 +84,44 @@ def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
 
 class McpTest(unittest.TestCase):
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_texture_paint_replays_a_masked_recipe(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            rows = [[12, 23, 34, 193], [28, 51, 135, 255], [70, 88, 96, 147], [40, 21, 13, 255]]
+            png(root / "atlas.png", 6, sum(rows, []) * 3, 4, 3)
+            png(root / "mask.png", 0, [0] * 4 + [255, 0, 255, 255] + [0] * 4, 4, 3)
+            recipe = {
+                "schema_version": 1, "size": [4, 3], "strokes": [
+                    {"points": [[0.5, 1.5]], "radius": 0.5, "opacity": 1,
+                     "brush": {"mode": "paint", "color": [190, 120, 60]}},
+                    {"points": [[2.5, 1.5], [3.5, 1.5]], "radius": 0.5, "opacity": 1,
+                     "brush": {"mode": "clone", "offset": [-2, 0]}},
+                ],
+            }
+            (root / "edits.json").write_text(json.dumps(recipe), encoding="utf-8")
+            (root / "wrong.json").write_text(json.dumps({**recipe, "size": [3, 4]}), encoding="utf-8")
+            job = dict(source="atlas.png", mask="mask.png", recipe="edits.json")
+            replies = self.exchange(root, [
+                call(1, "gaw_texture_paint", output="painted", **job),
+                call(2, "gaw_texture_paint", output="painted", **job),
+                call(3, "gaw_texture_paint", source=job["source"], mask="painted/mask.png",
+                     recipe="painted/strokes.json", output="replay"),
+                call(4, "gaw_texture_paint", source=job["source"], mask=job["mask"],
+                     recipe="wrong.json", output="wrong"),
+            ], NATIVE)
+            report = replies[1]["result"]["structuredContent"]["report"]
+            self.assertTrue(report["readback_verified"])
+            self.assertEqual(report["stroke_count"], 2)
+            self.assertEqual(report["mask_check"]["changed_inside_mask"], 3)
+            self.assertEqual(report["mask_check"]["violations"], [])
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertFalse(replies[3]["result"].get("isError"), replies[3])
+            self.assertTrue(replies[4]["result"]["isError"])
+            self.assertFalse((root / "wrong").exists())
+            for name in ("painted.png", "mask.png", "strokes.json", "texture-paint.json"):
+                self.assertEqual((root / "painted" / name).read_bytes(), (root / "replay" / name).read_bytes())
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_scene_patch_fits_a_crop_and_cleans_connected_edges(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -262,7 +300,7 @@ class McpTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 43)
+            self.assertEqual(self.check_tool_schema(root), 44)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

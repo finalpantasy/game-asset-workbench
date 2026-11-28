@@ -83,6 +83,7 @@ fn describe(doc: &Value, bin: Option<u64>, image: &Value, index: usize) -> Resul
 pub fn run(args: &Args) -> Result<u8, String> {
     match args.0.split_first() {
         Some((command, rest)) if command == "check" => mask::run(rest),
+        Some((command, rest)) if command == "paint" => crate::texturepaint::run(rest),
         _ => run_model(args).map(|()| 0),
     }
 }

@@ -21,6 +21,8 @@ Use project-relative paths. Sprite sheet PNGs referenced by a SpriteFrames manif
 
 `tools/list` reports the available tools. It includes texture usage, extraction, masked paint review, swapping, GLB comparison, model reports, UVs, sprites, deformation, FFIX reference lookup, audio review, and Blender facial fitting. The SMRPG catalog has its own MCP server. [SMRPG catalog setup](../skills/gaw/references/smrpg.md)
 
+Call `gaw_texture_paint` with project-relative `source`, `mask`, and `recipe` files and a new `output` folder. The report confirms alpha and mask preservation. Use the returned `painted.png` with `gaw_swap_texture` to place it into a copy of a model. [Stroke schema and desktop workflow](../skills/gaw/references/texture-paint.md)
+
 Set `--blender`, `--pymusiclooper`, or `--fadtk` at launch to use a separate installation. Audio helpers use FFmpeg from PATH. Bandwidth profiling and restoration comparison need NumPy in the server's Python environment. The server returns JSON reports and paths for new outputs, including exit code 2 and the measured finding when a valid check detects a violation. Missing files return a tool error.
 
 To use FFIX lookup, set `--ffix-library` when you start the server. Choose a trusted reference library because GAW runs its Python query helper.

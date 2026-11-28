@@ -19,7 +19,7 @@ pub const USAGE: &str = "  gaw scene-patch SCENE.png PATCH.png --mask MASK.png -
       --source-sample X,Y,W,H and --patch-sample X,Y,W,H pick the same material in each image.
       Use placed-patch-size or scene-size masks. All coordinates are in pixels from the top left.";
 
-type Pixels = ImageBuffer<Rgba<u16>, Vec<u16>>;
+pub(crate) type Pixels = ImageBuffer<Rgba<u16>, Vec<u16>>;
 pub type Sample = [u32; 4];
 
 pub struct Raster {
@@ -30,6 +30,10 @@ pub struct Raster {
 }
 
 impl Raster {
+    pub(crate) fn is_sixteen_bit(&self) -> bool {
+        self.sixteen_bit
+    }
+
     pub fn open(path: &Path) -> Result<Self, String> {
         let mut decoder = mask::open_png(path)?;
         let profile = decoder
@@ -48,6 +52,56 @@ impl Raster {
             profile,
             name,
         })
+    }
+
+    pub(crate) fn native_image(&self, pixels: Pixels) -> DynamicImage {
+        let image = DynamicImage::ImageRgba16(pixels);
+        if self.sixteen_bit {
+            image
+        } else {
+            DynamicImage::ImageRgba8(image.into_rgba8())
+        }
+    }
+
+    pub(crate) fn write_verified(&self, png: &Path, image: &DynamicImage) -> Result<Self, String> {
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(png)
+            .map_err(|err| format!("{}: {err}", png.display()))?;
+        let mut encoder = PngEncoder::new(file);
+        if let Some(profile) = &self.profile {
+            encoder
+                .set_icc_profile(profile.clone())
+                .map_err(|err| err.to_string())?;
+        }
+        encoder
+            .write_image(
+                image.as_bytes(),
+                image.width(),
+                image.height(),
+                image.color().into(),
+            )
+            .map_err(|err| err.to_string())?;
+        let result = Self::open(png)?;
+        let exact = match image {
+            DynamicImage::ImageRgba16(expected) => &result.pixels == expected,
+            DynamicImage::ImageRgba8(expected) => result
+                .pixels
+                .as_raw()
+                .iter()
+                .zip(expected.as_raw())
+                .all(|(&pixel, &value)| pixel == u16::from(value) * 257),
+            _ => false,
+        };
+        if !exact
+            || result.sixteen_bit != self.sixteen_bit
+            || result.profile != self.profile
+            || result.pixels.dimensions() != self.pixels.dimensions()
+        {
+            return Err("Saved PNG failed pixel, profile, or dimensions readback".into());
+        }
+        Ok(result)
     }
 }
 
@@ -394,11 +448,7 @@ pub fn render(
         changed_outside_mask: 0,
         alpha_changes: 0,
     };
-    let image = if source.sixteen_bit {
-        DynamicImage::ImageRgba16(pixels)
-    } else {
-        DynamicImage::ImageRgba8(DynamicImage::ImageRgba16(pixels).into_rgba8())
-    };
+    let image = source.native_image(pixels);
     Ok(Preview {
         image,
         mask,
@@ -415,40 +465,7 @@ pub fn save(out: &Path, source: &Raster, preview: &Preview) -> Result<(), String
         .ok_or("Choose an output with an existing parent folder")?;
     let staged = tempfile::tempdir_in(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     let png = staged.path().join("scene.png");
-    let file = std::fs::File::create(&png).map_err(|e| e.to_string())?;
-    let mut encoder = PngEncoder::new(file);
-    if let Some(profile) = &source.profile {
-        encoder
-            .set_icc_profile(profile.clone())
-            .map_err(|e| e.to_string())?;
-    }
-    let image = &preview.image;
-    encoder
-        .write_image(
-            image.as_bytes(),
-            image.width(),
-            image.height(),
-            image.color().into(),
-        )
-        .map_err(|e| e.to_string())?;
-    let result = Raster::open(&png)?;
-    let exact = match image {
-        DynamicImage::ImageRgba16(expected) => &result.pixels == expected,
-        DynamicImage::ImageRgba8(expected) => result
-            .pixels
-            .as_raw()
-            .iter()
-            .zip(expected.as_raw())
-            .all(|(&pixel, &value)| pixel == u16::from(value) * 257),
-        _ => false,
-    };
-    if result.sixteen_bit != source.sixteen_bit
-        || result.profile != source.profile
-        || result.pixels.dimensions() != source.pixels.dimensions()
-        || !exact
-    {
-        return Err("Saved scene pixels failed PNG readback".into());
-    }
+    let result = source.write_verified(&png, &preview.image)?;
     let [left, top] = preview.report.settings.at;
     for (x, y, before) in source.pixels.enumerate_pixels() {
         let after = result.pixels.get_pixel(x, y);

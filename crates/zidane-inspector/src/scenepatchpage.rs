@@ -82,7 +82,7 @@ pub(super) struct PatchPage {
     saved: Option<PathBuf>,
 }
 
-fn texture(ctx: &egui::Context, name: &str, image: image::RgbaImage) -> egui::TextureHandle {
+pub(super) fn texture(ctx: &egui::Context, name: &str, image: image::RgbaImage) -> egui::TextureHandle {
     let limit = ctx.input(|input| input.max_texture_side).min(8192) as u32;
     let size = image.width().max(image.height());
     let image = if size > limit {

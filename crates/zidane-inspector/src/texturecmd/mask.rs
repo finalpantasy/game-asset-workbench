@@ -101,6 +101,14 @@ fn measure<T: PartialEq>(before: &[T], after: &[T], mask: &GrayImage) -> Report 
     report
 }
 
+pub(crate) fn verify_preserved(before: &[u16], after: &[u16], mask: &GrayImage) -> Result<Report, String> {
+    let report = measure(before, after, mask);
+    if report.changed_outside_mask.pixels > 0 || report.alpha_changes.pixels > 0 {
+        return Err("Paint export changed protected pixels or alpha".into());
+    }
+    Ok(report)
+}
+
 impl MaskCheck {
     pub(crate) fn compare_embedded(&self, before: &[u8], after: &[u8]) -> Result<Report, String> {
         self.compare(
