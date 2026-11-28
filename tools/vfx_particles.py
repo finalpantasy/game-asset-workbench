@@ -360,12 +360,14 @@ def runtime_source(effect):
     return output
 
 
-def write_bundle(recipe, output, time, emitter):
+def write_bundle(recipe, output, time, emitter, preview):
     effect = compile_effect(recipe)
     report = review(effect, time, emitter)
-    data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe}, allow_nan=False)
+    report["preview"] = preview
+    data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe, "preview": preview}, allow_nan=False)
     html = (ROOT / "vfx_preview.html").read_text(encoding="utf-8")
     html = html.replace("/* WORKSHOP_RENDERER */", (ROOT / "vfx_render.js").read_text(encoding="utf-8"))
+    html = html.replace("/* WORKSHOP_GPU */", (ROOT / "vfx_gpu.js").read_text(encoding="utf-8"))
     html = html.replace("<!-- EFFECT_DATA -->", data.replace("<", "\\u003c"))
     files = {
         "effect.json": json.dumps(recipe, indent=2, allow_nan=False),
@@ -396,10 +398,13 @@ def main():
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--time", type=float, help="Report particle positions at a time in seconds")
     parser.add_argument("--emitter", help="Limit position samples to a named emitter")
+    parser.add_argument("--preview-renderer", choices=["canvas", "webgpu"], default="canvas")
+    parser.add_argument("--preview-bloom", type=float, default=0.7, help="Initial WebGPU bloom strength from 0 to 2")
     args = parser.parse_args()
     try:
         recipe = read_recipe(args.recipe) if args.recipe else preset(args.preset)
-        write_bundle(recipe, args.out_dir, args.time, args.emitter)
+        bloom = scalar(args.preview_bloom, 0, 2, "preview bloom")
+        write_bundle(recipe, args.out_dir, args.time, args.emitter, {"renderer": args.preview_renderer, "bloom": bloom})
     except (OSError, ValueError, RecursionError) as error:
         print(error, file=sys.stderr)
         return 1

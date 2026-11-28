@@ -557,7 +557,9 @@ class McpTest(unittest.TestCase):
             (root / "orbit.json").write_text(json.dumps(recipe), encoding="utf-8")
             results = self.exchange(root, [
                 call(1, "gaw_vfx_particles", recipe="orbit.json", output="orbit", time=0.25),
-                call(2, "gaw_vfx_particles", preset="vortex", output="showcase"),
+                call(2, "gaw_vfx_particles", preset="vortex", output="showcase",
+                     preview_renderer="webgpu", preview_bloom=1.25),
+                call(3, "gaw_vfx_particles", preset="vortex", output="invalid-bloom", preview_bloom=3),
             ])
             result = results[1]["result"]
             self.assertFalse(result.get("isError"), result)
@@ -568,7 +570,11 @@ class McpTest(unittest.TestCase):
             self.assertAlmostEqual(sample["opacity"], 0.5)
             demo = results[2]["result"]
             self.assertFalse(demo.get("isError"), demo)
-            self.assertGreater(demo["structuredContent"]["report"]["particle_count"], 150)
+            report = demo["structuredContent"]["report"]
+            self.assertGreater(report["particle_count"], 150)
+            self.assertEqual(report["preview"], {"renderer": "webgpu", "bloom": 1.25})
+            self.assertTrue(results[3]["result"]["isError"])
+            self.assertFalse((root / "invalid-bloom").exists())
 
     def test_vfx_floor_bounces_then_settles_at_a_stable_time(self):
         with TemporaryDirectory() as folder:
