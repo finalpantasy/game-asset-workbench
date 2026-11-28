@@ -542,11 +542,31 @@ class McpTest(unittest.TestCase):
             self.assertTrue(replies[6]["result"]["isError"])
             self.assertFalse((root / "wrong-layer").exists())
 
+    def test_vfx_flipbook_validates_options_before_rendering(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_flipbook", preset="cast", fps=0, output="invalid"),
+                call(2, "gaw_vfx_flipbook", preset="cast", fps=8, size=64, columns=4, output="flipbook"),
+            ])
+            self.assertTrue(replies[1]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+            self.assertFalse(replies[2]["result"].get("isError"), replies[2]["result"])
+            report = replies[2]["result"]["structuredContent"]["report"]
+            self.assertEqual(report["frame_count"], 12)
+            self.assertEqual(report["frame_duration_seconds"], 0.125)
+            self.assertEqual(report["passes"][0]["blend"], "add")
+            manifest = json.loads((root / "flipbook/pass-01-add.json").read_text())
+            self.assertEqual(manifest["frames"][11], {"index": 11, "rect": [192, 128, 64, 64],
+                                                       "time_seconds": 1.375})
+            self.assertEqual(struct.unpack_from(">II", (root / "flipbook/pass-01-add.png").read_bytes(), 16),
+                             (256, 192))
+
     def test_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 47)
+            self.assertEqual(self.check_tool_schema(root), 48)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

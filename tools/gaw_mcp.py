@@ -98,6 +98,12 @@ TOOLS = {
         Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
         Field("output", "new_dir", "--out-dir"), *options("number", "time"), *options("text", "emitter"),
     ), report_file="vfx-report.json"),
+    "gaw_vfx_flipbook": Tool("Bake a particle recipe into transparent sprite sheets with frame timing and a shared pivot.",
+                             "flipbook", (), (
+        Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
+        Field("output", "new_dir", "--out-dir"), *options("int", "fps", "size", "columns"),
+        *options("text", "view"),
+    ), report_file="flipbook.json"),
     "gaw_scene_patch": Tool("Fit and color-match a masked PNG replacement, replay paint or clone touchups, and map residual purple drift.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
@@ -541,7 +547,10 @@ def call(name, arguments, config):
         backend = [executable(config.blender), "-b", "--disable-autoexec", "--python-exit-code", "1",
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]
     else:
-        script = {"audio": "audio_review.py", "remaster": "audio_remaster.py", "vfx": "vfx_particles.py"}[tool.backend]
+        script = {
+            "audio": "audio_review.py", "remaster": "audio_remaster.py",
+            "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py",
+        }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
         if name == "gaw_audio_loop":
             argv.extend(["--pymusiclooper", config.pymusiclooper])
