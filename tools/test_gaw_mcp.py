@@ -542,6 +542,33 @@ class McpTest(unittest.TestCase):
             self.assertTrue(replies[6]["result"]["isError"])
             self.assertFalse((root / "wrong-layer").exists())
 
+    def test_vfx_floor_bounces_then_settles_at_a_stable_time(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            layer = {
+                "name": "floor", "duration": 0, "burst": 1, "position": [0, 1, 0],
+                "velocity": [4, 0, 0], "gravity": [0, -8, 0], "drag": 0,
+                "life": [2, 2], "color": ["#ffffff", "#3377ff"], "size": 0.025,
+                "floor": {"height": 0, "restitution": 0.5, "friction": 0.5},
+            }
+            recipe = {"schema_version": 1, "seed": 123, "duration": 2, "emitters": [layer]}
+            (root / "cast.json").write_text(json.dumps(recipe), encoding="utf-8")
+            expected = [(2.0, 0.0), (2.5, 0.25), (3, 0.0)]
+            replies = self.exchange(root, [
+                call(i, "gaw_vfx_particles", recipe="cast.json", output=f"pose{i}", time=time)
+                for i, time in enumerate((0.5, 0.75, 1.0))
+            ])
+            for i, (x, y) in enumerate(expected):
+                result = replies[i]["result"]
+                self.assertFalse(result.get("isError"), result)
+                report = result["structuredContent"]["report"]
+                actual = report["sample"]["particles"][0]["position"]
+                self.assertAlmostEqual(x, actual[0], places=8)
+                self.assertAlmostEqual(y, actual[1], places=8)
+                self.assertGreater(report["floor_contacts"], 1)
+            baked = json.loads((root / "pose0" / "particles.json").read_text())
+            self.assertEqual(baked["particles"][0]["flight"][-1]["gravity_y"], 0)
+
     def test_vfx_flipbook_validates_options_before_rendering(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

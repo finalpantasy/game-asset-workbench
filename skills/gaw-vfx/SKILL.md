@@ -29,6 +29,14 @@ The root contains schema_version 1, seed, duration in seconds, and emitters. Eac
 The preview draws the particle recipe, including its gravity and drag. Engine rendering still needs your material and renderer. GawParticles.TrySample returns layer index, position, size, lifetime progress, and opacity from the same births. Layer colors and blending are in particles.json. The optional time report lets an MCP client check the same pose numerically.
 
 
+## Add floor contacts
+
+Select an emitter and turn on **Floor contacts**. Floor height uses world Y. Bounce controls the fraction of vertical speed kept after impact. Friction removes a fraction of sideways speed at the same impact. The dashed guide appears in the front and side views.
+
+For a recipe, set the emitter's floor to {"height": 0, "restitution": 0.55, "friction": 0.3}. Particles that spawn below the plane start on it. Once the rebound drops to 0.05 units per second or reaches eight impacts, the particle settles vertically while tangential drag and forces continue. The plane acts on the particle center.
+
+Flipbooks and the generated C# sampler retain the same motion. The MCP build report counts contacts across all emitters.
+
 ## Export a flipbook
 
 Choose Front, Side, or Top in the browser. Open **Flipbook export**, then set the frame rate, tile size, and columns. The ZIP includes the edited recipe, transparent PNGs, and timed manifests. Export fits the full effect and keeps the world origin at the same pixel in each tile. It includes every emitter, including layers hidden for inspection.

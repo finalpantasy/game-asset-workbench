@@ -108,6 +108,13 @@ aside input[type=color] { padding: 0; width: 46px; height: 26px; }
             <label>Gravity Y <input id="gy" type="number" step="any" min="-1000" max="1000"></label>
             <label>Gravity Z <input id="gz" type="number" step="any" min="-1000" max="1000"></label>
             <label>Drag <input id="drag" type="number" step="any" min="0" max="30"></label>
+            <label>Floor contacts <input id="floor-enabled" type="checkbox"></label>
+            <div id="floor-settings" hidden>
+                <label>Floor height <input id="floor-height" type="number" step="any" min="-1000" max="1000"></label>
+                <label>Bounce <input id="floor-bounce" type="number" step="any" min="0" max="1"></label>
+                <label>Friction <input id="floor-friction" type="number" step="any" min="0" max="1"></label>
+                <output id="floor-count"></output>
+            </div>
         </fieldset>
         <fieldset><legend>Appearance</legend>
             <label>Shape <select id="style"><option value="spark">Streak</option><option value="glow">Glow</option></select></label>
@@ -155,6 +162,14 @@ let bounds = VfxRender.bounds(effect), playing = true, time = 0, last = null;
 const visible = effect.layers.map(() => true);
 const fields = ["gx", "gy", "gz", "drag", "size", "birth-color", "fade-color", "blend", "style", "trail"];
 
+const floorFields = ["floor-height", "floor-bounce", "floor-friction"];
+function showFloor(index) {
+    const floor = layerAt(index).floor;
+    const contacts = effect.particles.reduce((sum, p) => sum + (p.layer === index ? p.floor_contacts ?? 0 : 0), 0);
+    $("floor-settings").hidden = !floor;
+    $("floor-count").value = contacts + (contacts === 1 ? " impact" : " impacts");
+}
+
 for (const [index, layer] of effect.layers.entries()) {
     settings.add(new Option(layer.name, index));
     const label = document.createElement("label");
@@ -170,14 +185,22 @@ function editFields() {
     const vals = [...(layer.gravity ?? [0, 0, 0]), layer.drag ?? 0,
                   layer.size, ...layer.color, layer.blend ?? "add", layer.style ?? "spark", layer.trail ?? .037];
     fields.forEach((id, i) => { $(id).value = vals[i]; });
+    $("floor-enabled").checked = !!layer.floor;
+    const floor = layer.floor ?? {height: 0, restitution: .45, friction: .25};
+    floorFields.forEach((id, i) => { $(id).value = [floor.height, floor.restitution, floor.friction][i]; });
+    showFloor(+settings.value);
 }
 settings.addEventListener("change", editFields);
 editFields();
 
-for (const id of fields) {
+for (const id of [...fields, ...floorFields, "floor-enabled"]) {
     $(id).addEventListener("input", () => {
-        if (fields.some((name) => !$(name).validity.valid || $(name).value === "")) return;
-        const layer = layerAt(+settings.value);
+        const enabled = $("floor-enabled").checked;
+        $("floor-settings").hidden = !enabled;
+        const inputs = enabled ? [...fields, ...floorFields] : fields;
+        if (inputs.some((name) => !$(name).validity.valid || $(name).value === "")) return;
+        const index = +settings.value;
+        const layer = layerAt(index);
         layer.gravity = [+$("gx").value, +$("gy").value, +$("gz").value];
         layer.drag = +$("drag").value;
         layer.size = +$("size").value;
@@ -185,6 +208,14 @@ for (const id of fields) {
         layer.blend = $("blend").value;
         layer.style = $("style").value;
         layer.trail = +$("trail").value;
+        if (enabled) {
+            const [height, restitution, friction] = floorFields.map(id => $(id).valueAsNumber);
+            layer.floor = {height, restitution, friction};
+        } else {
+            delete layer.floor;
+        }
+        VfxRender.updateFlight(effect, index);
+        showFloor(index);
         bounds = VfxRender.bounds(effect);
     });
 }
@@ -238,10 +269,21 @@ function draw() {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const [x, y] = camera.project([0, 0, 0]);
     ctx.strokeStyle = "#344248";
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
     ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height);
     ctx.stroke();
+    const floor = layerAt(+settings.value).floor;
+    if (floor && $("view").value !== "xz") {
+        const [, y] = camera.project([0, floor.height, 0]);
+        ctx.strokeStyle = "#78837f";
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+    }
     const active = VfxRender.draw(ctx, effect, time, camera, visible);
     $("clock").value = time.toFixed(3) + " s";
     $("count").value = active + " active";
