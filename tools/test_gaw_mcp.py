@@ -168,6 +168,55 @@ class McpTest(unittest.TestCase):
 
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_character_references_align_views_and_keep_disagreements(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            png(root / "front.png", 6, [180, 100, 40, 255] * (120 * 160), 120, 160)
+            png(root / "side.png", 6, [40, 100, 180, 255] * (160 * 240), 160, 240)
+            spec = {
+                "height": 1.8,
+                "tolerance_percent": 2.0,
+                "front": {"crown": [58, 20], "ground": [60, 140]},
+                "side": {"crown": [80, 40], "ground": [80, 220]},
+                "sections": [
+                    {"name": "Shoulders", "front": [[40, 60], [80, 60]],
+                     "side": [[60, 100], [105, 100]]},
+                    {"name": "Hips", "front": [[42, 100], [78, 100]],
+                     "side": [[65, 170], [99, 170]]},
+                ],
+            }
+            (root / "landmarks.json").write_text(json.dumps(spec), encoding="utf-8")
+            invalid = {**spec, "side": {**spec["side"], "crown": [161, 40]}}
+            (root / "invalid.json").write_text(json.dumps(invalid), encoding="utf-8")
+            paths = {"front": "front.png", "side": "side.png"}
+            replies = self.exchange(root, [
+                call(1, "gaw_character_references", **paths, landmarks="landmarks.json", output="refs"),
+                call(2, "gaw_character_references", **paths, landmarks="invalid.json", output="invalid"),
+                call(3, "gaw_character_references", **paths, landmarks="landmarks.json", output="refs"),
+            ], NATIVE)
+            self.assertFalse(replies[1]["result"].get("isError"), replies[1])
+            result = replies[1]["result"]["structuredContent"]
+            self.assertFalse(result["report"]["aligned"])
+            shoulders, hips = result["report"]["sections"]
+            self.assertAlmostEqual(shoulders["width"], 0.6)
+            self.assertAlmostEqual(shoulders["depth"], 0.45)
+            self.assertAlmostEqual(shoulders["front_z"], 1.2)
+            self.assertTrue(shoulders["within_tolerance"])
+            self.assertAlmostEqual(hips["height_difference"], 0.1)
+            self.assertFalse(hips["within_tolerance"])
+            self.assertEqual(set(result["artifacts"]), {
+                "refs/aligned-front.png", "refs/aligned-side.png", "refs/reference-sheet.png",
+                "refs/landmarks.json", "refs/reference-report.json",
+            })
+            for name in ("aligned-front.png", "aligned-side.png"):
+                self.assertEqual(struct.unpack_from(">II", (root / "refs" / name).read_bytes(), 16),
+                                 (768, 768))
+            self.assertTrue(replies[2]["result"]["isError"])
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+            self.assertEqual(json.loads((root / "refs/landmarks.json").read_text(encoding="utf-8")), spec)
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_character_workflow_adopts_rig_checks_motion_and_reads_back_fbx(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
