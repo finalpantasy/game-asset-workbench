@@ -38,6 +38,48 @@ def png(path, color, pixels, width=2, height=1):
                      + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
 
 
+def skinned_fixture(crate, *, bad_weights=False, texture="crate.png"):
+    """Attach one animated joint to the generated crate."""
+    doc_len = struct.unpack_from("<I", crate, 12)[0]
+    doc = json.loads(crate[20:20 + doc_len])
+    data = bytearray(crate[28 + doc_len:])
+
+    def accessor(values, fmt, component, shape, count):
+        data.extend(bytes(-len(data) % 4))
+        packed = struct.pack(f"<{len(values)}{fmt}", *values)
+        doc["bufferViews"].append({"buffer": 0, "byteOffset": len(data), "byteLength": len(packed)})
+        data.extend(packed)
+        doc["accessors"].append({"bufferView": len(doc["bufferViews"]) - 1,
+                                 "componentType": component, "type": shape, "count": count})
+        return len(doc["accessors"]) - 1
+
+    identity = [float(i % 5 == 0) for i in range(16)]
+    count = doc["accessors"][0]["count"]
+    attributes = doc["meshes"][0]["primitives"][0]["attributes"]
+    attributes["JOINTS_0"] = accessor([0, 0, 0, 0] * count, "H", 5123, "VEC4", count)
+    weights = [1.0, 0, 0, 0] * count
+    if bad_weights:
+        weights[0] = 0.25
+    attributes["WEIGHTS_0"] = accessor(weights, "f", 5126, "VEC4", count)
+    binds = accessor(identity, "f", 5126, "MAT4", 1)
+    times = accessor([0.0, 1.0], "f", 5126, "SCALAR", 2)
+    doc["accessors"][times].update(min=[0.0], max=[1.0])
+    translations = accessor([0, 0, 0, 0, 0.2, 0], "f", 5126, "VEC3", 2)
+    doc["nodes"][0]["skin"] = 0
+    doc["nodes"].append({"name": "bone000"})
+    doc["scenes"][0]["nodes"].append(1)
+    doc["skins"] = [{"joints": [1], "inverseBindMatrices": binds, "skeleton": 1}]
+    doc["animations"] = [{"name": "Fixture move",
+                          "samplers": [{"input": times, "output": translations}],
+                          "channels": [{"sampler": 0, "target": {"node": 1, "path": "translation"}}]}]
+    doc["images"][0]["name"] = texture
+    doc["buffers"][0]["byteLength"] = len(data)
+    encoded = json.dumps(doc, separators=(",", ":")).encode()
+    encoded += b" " * (-len(encoded) % 4)
+    return (struct.pack("<4sIIII", b"glTF", 2, 28 + len(encoded) + len(data), len(encoded), 0x4E4F534A)
+            + encoded + struct.pack("<II", len(data), 0x004E4942) + data)
+
+
 class McpTest(unittest.TestCase):
     def exchange(self, root, messages, native=None, launch=(), timeout=30):
         argv = [sys.executable, "-B", str(SERVER), "--root", str(root)]
@@ -67,7 +109,7 @@ class McpTest(unittest.TestCase):
             listed = {tool["name"] for tool in replies[2]["result"]["tools"]}
             self.assertTrue({"gaw_texture_mask_check", "gaw_face_fit_setup", "gaw_face_fit",
                              "gaw_audio_loop", "gaw_audio_rank", "gaw_audio_profile",
-                             "gaw_audio_restore_check"} <= listed)
+                             "gaw_audio_restore_check", "gaw_weights", "gaw_deform_check", "gaw_fbx"} <= listed)
             for i in (3, 4, 5, 6):
                 self.assertTrue(replies[i]["result"]["isError"])
 
@@ -123,6 +165,56 @@ class McpTest(unittest.TestCase):
                 report = replies[ident]["result"]["structuredContent"]["report"]
                 self.assertEqual(report[0] if action == "search" else report,
                                  {"action": action, "read_only": "1"})
+
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_character_workflow_adopts_rig_checks_motion_and_reads_back_fbx(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            crate = runpy.run_path(str(FIXTURE))["model_bytes"]()
+            reference = skinned_fixture(crate)
+            (root / "bare.glb").write_bytes(crate)
+            (root / "rig.glb").write_bytes(reference)
+            (root / "fault.glb").write_bytes(skinned_fixture(crate, bad_weights=True))
+            (root / "unsafe.glb").write_bytes(skinned_fixture(crate, texture="../outside.png"))
+            (root / "reserved.glb").write_bytes(skinned_fixture(crate, texture="NUL.texture.png"))
+            weighted = "transfer/weighted.glb"
+            replies = self.exchange(root, [
+                call(1, "gaw_weights", model="bare.glb", reference="rig.glb",
+                     output="transfer", adopt_skeleton=True),
+                call(2, "gaw_deform_check", model=weighted, reference="rig.glb",
+                     output="deform", steps=3, size=120),
+                call(3, "gaw_deform_check", model="fault.glb", reference="rig.glb",
+                     output="fault", steps=3, size=120),
+                call(4, "gaw_deform_check", model="bare.glb", output="invalid"),
+                call(5, "gaw_fbx", model=weighted, output="export", geo_id=7),
+                call(6, "gaw_fbx", model="unsafe.glb", output="unsafe"),
+                call(7, "gaw_weights", model="bare.glb", reference="rig.glb",
+                     output="transfer", adopt_skeleton=True),
+                call(8, "gaw_fbx", model="reserved.glb", output="reserved"),
+            ], NATIVE, timeout=90)
+            for ident in (1, 2, 3, 5):
+                self.assertFalse(replies[ident]["result"].get("isError"), replies[ident])
+            result = {ident: replies[ident]["result"]["structuredContent"] for ident in (1, 2, 3, 5)}
+            adopted = result[1]["report"]["skeleton"]["adopted_from_reference"]
+            self.assertEqual(adopted["clips"], ["Fixture move"])
+            self.assertEqual(adopted["joints"], 1)
+            self.assertIn(weighted, result[1]["artifacts"])
+            self.assertTrue(result[2]["report"]["pass"])
+            self.assertGreaterEqual(result[2]["report"]["frames"]["posed"], 3)
+            self.assertFalse(result[3]["report"]["pass"])
+            self.assertEqual(result[3]["exit_code"], 1)
+            self.assertIn("fault/sheet-weights.png", result[3]["artifacts"])
+            self.assertTrue(result[5]["report"]["passed"])
+            self.assertIn("export/7.fbx", result[5]["artifacts"])
+            self.assertEqual(len(result[5]["report"]["views"]), 5)
+            for ident in (4, 6, 7, 8):
+                self.assertTrue(replies[ident]["result"]["isError"], replies[ident])
+            for ident in (6, 8):
+                self.assertIn("texture name", replies[ident]["result"]["content"][0]["text"].lower())
+            self.assertFalse((root / "outside.png").exists())
+            self.assertEqual((root / "bare.glb").read_bytes(), crate)
+            self.assertEqual((root / "rig.glb").read_bytes(), reference)
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_terrain_workflow_reports_a_gate_failure_and_preserves_zero_mask(self):

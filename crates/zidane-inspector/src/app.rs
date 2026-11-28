@@ -1,6 +1,6 @@
 //! The window: a nav rail, the Compare and Inspect pages, a status bar with hints.
 use crate::doc::{self, DiffView, Doc, Known, Msg, Slot};
-use crate::reviewjob::{self, Check as ReviewCheck, ExportReview, Review};
+use crate::reviewjob::{Check as ReviewCheck, Outcome as ReviewOutcome, Review, Task as ReviewTask};
 use crate::theme::{self, card, kv, num, pct, pill, segmented};
 use crate::viewport::{hover_tag, Draw, Size, ViewOpts, Viewport};
 use crate::Args;
@@ -90,6 +90,13 @@ impl PoseCache {
     }
 }
 
+struct ReviewWorker {
+    base: Arc<Doc>,
+    candidate: Arc<Doc>,
+    task: ReviewTask,
+    result: Receiver<ReviewOutcome>,
+}
+
 struct App {
     page: Page,
     known: Vec<Known>,
@@ -108,8 +115,8 @@ struct App {
     diff_running: bool,
     tol: u8,
     review: Option<Review>,
-    review_export: Option<(Arc<Doc>, Receiver<Result<ExportReview, String>>)>,
-    review_auto: Option<PathBuf>,
+    review_worker: Option<ReviewWorker>,
+    review_auto: Option<(ReviewTask, PathBuf)>,
 
     cam: Camera,
     reframe: Option<f32>,
@@ -287,9 +294,14 @@ pub fn run(args: &Args) -> Result<(), String> {
     let baseline = known.iter().find(|k| k.label == "Finish v29").or_else(|| known.first()).map(|k| k.path.clone()).unwrap_or_else(|| crate::project::get().stock.clone());
     let a_path = args.opt("--a").map(PathBuf::from).unwrap_or(baseline);
     let b_path = args.opt("--b").map(PathBuf::from);
-    let review_auto = args.opt("--review-export").map(PathBuf::from);
+    let review_auto = match (args.opt("--review-deform"), args.opt("--review-export")) {
+        (Some(_), Some(_)) => return Err("Choose one automatic review per launch".into()),
+        (Some(path), None) => Some((ReviewTask::Deform, PathBuf::from(path))),
+        (None, Some(path)) => Some((ReviewTask::Export, PathBuf::from(path))),
+        (None, None) => None,
+    };
     if review_auto.is_some() && (page != Page::Compare || b_path.is_none()) {
-        return Err("--review-export needs a Compare candidate passed with --b".into());
+        return Err("--review-deform and --review-export need a Compare candidate passed with --b".into());
     }
     let (terrain_input, model_input) = if page == Page::Terrain { (positional, None) } else { (None, positional) };
     let inspect_path = model_input.unwrap_or_else(|| crate::project::get().stock.clone());
@@ -317,7 +329,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         diff_running: false,
         tol: args.tol()?,
         review: None,
-        review_export: None,
+        review_worker: None,
         review_auto,
         cam: Camera { yaw: FRONT, pitch: 0.0, dist: 3.0, target: [0.0; 3], fov_y: 0.5, ortho: false, ortho_half: 1.0 },
         reframe: Some(FRONT),
@@ -1249,51 +1261,56 @@ impl App {
         }
     }
 
-    fn start_review_export(&mut self, ctx: &egui::Context, candidate: Arc<Doc>, directory: PathBuf) {
-        if self.review_export.is_some() || self.relayout_running || self.swap_running || self.mark.busy() {
+    fn start_review(&mut self, ctx: &egui::Context, task: ReviewTask, base: &Arc<Doc>, candidate: &Arc<Doc>, directory: PathBuf) {
+        if self.review_worker.is_some() || self.relayout_running || self.swap_running || self.mark.busy() {
             return;
         }
         if let Some(review) = &mut self.review {
-            review.export = None;
+            match task {
+                ReviewTask::Deform => review.deform = None,
+                ReviewTask::Export => review.export = None,
+            }
         }
         let (tx, rx) = channel();
-        let worker_candidate = candidate.clone();
+        let (worker_base, worker_candidate) = (base.clone(), candidate.clone());
         let repaint = ctx.clone();
         std::thread::spawn(move || {
-            let result = reviewjob::run_export(&worker_candidate, &directory);
-            let _ = tx.send(result);
+            let _ = tx.send(task.run(&worker_base, &worker_candidate, &directory));
             repaint.request_repaint();
         });
-        self.review_export = Some((candidate, rx));
+        self.review_worker = Some(ReviewWorker { base: base.clone(), candidate: candidate.clone(), task, result: rx });
     }
 
     fn review_candidate(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, a: &Arc<Doc>, b: &Arc<Doc>) {
         if self.review.as_ref().is_none_or(|review| !review.matches(a, b)) {
             self.review = Some(Review::new(a.clone(), b.clone()));
         }
-        if let Some((candidate, worker)) = &self.review_export {
-            let result = match worker.try_recv() {
+        if let Some(worker) = &self.review_worker {
+            let result = match worker.result.try_recv() {
                 Ok(result) => Some(result),
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("The export worker stopped.".into())),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(worker.task.interrupted()),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
             };
             if let Some(result) = result {
-                if let Some(review) = self.review.as_mut().filter(|_| Arc::ptr_eq(candidate, b)) {
-                    review.export = Some(result);
+                if let Some(review) = self.review.as_mut().filter(|_| Arc::ptr_eq(&worker.base, a) && Arc::ptr_eq(&worker.candidate, b)) {
+                    match result {
+                        ReviewOutcome::Deform(result) => review.deform = Some(result),
+                        ReviewOutcome::Export(result) => review.export = Some(result),
+                    }
                 }
-                self.review_export = None;
+                self.review_worker = None;
             }
         }
-        let can_start_export = self.review_export.is_none() && !self.relayout_running && !self.swap_running && !self.mark.busy();
-        if can_start_export {
-            if let Some(directory) = self.review_auto.take() {
-                self.start_review_export(ctx, b.clone(), directory);
+        let can_start = self.review_worker.is_none() && !self.relayout_running && !self.swap_running && !self.mark.busy();
+        if can_start {
+            if let Some((task, directory)) = self.review_auto.take() {
+                self.start_review(ctx, task, a, b, directory);
             }
         }
         let mut choose_view = None;
-        let mut choose_export = false;
+        let mut choose_task = None;
         let review = self.review.as_mut().unwrap();
-        let busy = self.review_export.is_some();
+        let running = self.review_worker.as_ref().map(|worker| worker.task);
         egui::CollapsingHeader::new(RichText::new("Review candidate").strong()).default_open(true).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Locked points").strong());
@@ -1321,8 +1338,31 @@ impl App {
                 });
             }
             ui.add_space(5.0);
+            ui.label(RichText::new("Deformation check").strong());
+            if running == Some(ReviewTask::Deform) {
+                ui.horizontal(|ui| { ui.spinner(); ui.label("Checking animation poses…"); });
+            } else {
+                match &review.deform {
+                    Some(Ok(deform)) => {
+                        let (verdict, color) = if deform.passed { ("Passed", theme::GREEN) } else { ("Findings detected", theme::RED) };
+                        ui.label(RichText::new(format!("{verdict} · {} poses checked", deform.poses)).color(color));
+                        if !deform.findings.is_empty() {
+                            ui.label(format!("Checks over limit: {}", deform.findings.join(", ")));
+                        }
+                        if ui.small_button("Copy report path").clicked() {
+                            ctx.copy_text(deform.report.display().to_string());
+                        }
+                    }
+                    Some(Err(error)) => { ui.label(RichText::new(error).color(theme::RED)); }
+                    None => { ui.label(RichText::new("Check the candidate's poses and weights against A.").color(theme::WEAK)); }
+                }
+                if ui.add_enabled(can_start, egui::Button::new("Check deformation…")).clicked() {
+                    choose_task = Some(ReviewTask::Deform);
+                }
+            }
+            ui.add_space(5.0);
             ui.label(RichText::new("FBX export check").strong());
-            if busy {
+            if running == Some(ReviewTask::Export) {
                 ui.horizontal(|ui| { ui.spinner(); ui.label("Checking the FBX export…"); });
             } else {
                 match &review.export {
@@ -1334,8 +1374,8 @@ impl App {
                     Some(Err(error)) => { ui.label(RichText::new(error).color(theme::RED)); }
                     None => { ui.label(RichText::new("Choose an empty folder to run export and readback.").color(theme::WEAK)); }
                 }
-                if ui.add_enabled(can_start_export, egui::Button::new("Export and check…")).clicked() {
-                    choose_export = true;
+                if ui.add_enabled(can_start, egui::Button::new("Export and check…")).clicked() {
+                    choose_task = Some(ReviewTask::Export);
                 }
             }
         });
@@ -1347,9 +1387,9 @@ impl App {
             self.time = view.time;
             self.playing = false;
         }
-        if choose_export {
-            if let Some(directory) = rfd::FileDialog::new().set_title("Choose an empty review export folder").pick_folder() {
-                self.start_review_export(ctx, b.clone(), directory);
+        if let Some(task) = choose_task {
+            if let Some(directory) = rfd::FileDialog::new().set_title("Choose an empty review output folder").pick_folder() {
+                self.start_review(ctx, task, a, b, directory);
             }
         }
     }
@@ -1418,7 +1458,7 @@ impl App {
                 if more > 0 { findings.push(format!("Other clips to review: {more}")); }
             }
             let line = if findings.is_empty() {
-                "Textures, materials, meshes, scene placement, skin weights, rigs and animation keys match.".to_owned()
+                "Textures, materials, meshes, scene placement, normalized skin weights, rigs and animation keys match.".to_owned()
             } else { findings.join("\n") };
             ui.label(RichText::new(line).strong().size(15.5));
             ui.label(RichText::new(format!("{} pixels changed in all.", num(d.changed_pixels()))).color(theme::WEAK));
@@ -2536,7 +2576,7 @@ impl App {
         }
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_export.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy());
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_worker.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy());
         if busy {
             self.settled = 0;
         } else {
@@ -2582,10 +2622,16 @@ impl App {
                     let export = match &review.export { None => "not run", Some(Ok(_)) => "passed", Some(Err(_)) => "failed" };
                     let views: Vec<_> = review.views.iter().map(|view| view.name.as_str()).collect();
                     println!("review: locks {locks}; saved close-ups {}; export {export}", views.join(", "));
+                    if let Some(deform) = &review.deform {
+                        match deform {
+                            Ok(result) => println!("deformation review: {}; {} poses", if result.passed { "passed" } else { "failed" }, result.poses),
+                            Err(error) => println!("deformation review error: {error}"),
+                        }
+                    }
                 }
             }
             self.finish_screenshot(ctx, Ok(()));
-        } else if self.frames > 6000 && self.review_export.is_none()
+        } else if self.frames > 6000 && self.review_worker.is_none()
             && !(self.page == Page::Compare && self.review.is_some() && (1..60).contains(&self.settled))
             && !(self.page == Page::Mark && (self.mark.busy() || (1..60).contains(&self.settled)) && self.frames < 120_000) {
             // Mark & fix may be running the checks (judge takes minutes; they stop themselves), and

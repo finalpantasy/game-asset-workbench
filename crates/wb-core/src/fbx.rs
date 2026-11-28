@@ -427,6 +427,19 @@ pub fn export_order(names: &[&str]) -> Vec<usize> {
     order
 }
 
+fn texture_filename(stem: &str) -> Result<String, String> {
+    let device = stem.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    let reserved = matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || device.strip_prefix("COM").or_else(|| device.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"));
+    if stem.trim_matches(['.', ' ']).is_empty() || reserved
+        || stem.chars().any(|c| c.is_control() || "\\/:*?\"<>|".contains(c))
+    {
+        return Err(format!("unsafe FBX texture name {stem:?}; use a filename without directories"));
+    }
+    Ok(format!("{stem}.png"))
+}
+
 pub fn export_fbx(model: &Model, opts: &ExportOptions) -> Result<Export, String> {
     let glb = &model.glb;
     let extras = glb.json.get("asset").and_then(|a| a.get("extras"));
@@ -636,8 +649,8 @@ pub fn export_fbx(model: &Model, opts: &ExportOptions) -> Result<Export, String>
         let mut tex_name = None;
         if let Some(ii) = m.image {
             let img = &model.images[ii];
-            let stem = img.name.trim_end_matches(".png").to_owned();
-            let file = format!("{stem}.png");
+            let stem = img.name.trim_end_matches(".png");
+            let file = texture_filename(stem)?;
             let mat = id();
             objects.kids.push(
                 Node::new("Material")

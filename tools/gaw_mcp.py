@@ -166,6 +166,27 @@ TOOLS = {
         Field("before", "file"), Field("after", "file"),
         Field("clips", "text", "--clips", True), Field("steps", "int", "--steps", True),
     )),
+    "gaw_weights": Tool("Transfer skin weights or adopt the reference rig. Writes weighted.glb and weights.json.", "gaw",
+                        ("weights",), (
+        Field("model", "file"), Field("reference", "file", "--from"), Field("output", "new_dir", "--out"),
+        *options("bool", "adopt-skeleton", "use-battle-meshes", "keep-cuts", "polish"),
+        *options("text", "bones", "zero-bones", "repair-mode"),
+        *options("int", "rings", "repair", "repair-reach"),
+        *options("number", "smooth", "max-dist", "fit-tol", "radial", "soften", "joint-blend",
+                 "repair-smooth", "repair-sharpen", "repair-pull", "repair-anchor"),
+    ), report_file="weights.json"),
+    "gaw_deform_check": Tool("Pose a skinned GLB through its clips and report deformation and weight faults.", "gaw",
+                             ("deform-check",), (
+        Field("model", "file"), Field("output", "new_dir", "--out-dir"),
+        Field("reference", "file", "--ref", True), *options("text", "clips"),
+        *options("int", "steps", "top", "size"), *options("bool", "all-meshes"),
+    ), (0, 1), report_file="deform.json"),
+    "gaw_fbx": Tool("Export a Memoria-compatible FBX and compare its readback against the source GLB.", "gaw",
+                    ("fbx", "--readback"), (
+        Field("model", "file"), Field("output", "new_dir", "--out"),
+        *options("int", "geo-id"), *options("number", "scale"),
+        *options("bool", "mod-layout", "keep-overlays"),
+    ), (0, 1), report_file="readback/readback.json"),
     "gaw_pattern": Tool("Write a sewing-pattern UV layout into a new project folder.", "gaw",
                         ("pattern", "--json"), (
         Field("model", "file"), Field("output", "new_dir", "--out-dir"),
@@ -453,6 +474,10 @@ def call(name, arguments, config):
         if request_file.name != "request.json":
             raise ValueError("Select the exported request.json")
         argv[0] = str(request_file.parent)
+    if name == "gaw_weights":
+        output = Path(outputs["output"])
+        argv[argv.index("--out") + 1] = str(output / "weighted.glb")
+        argv.extend(["--report", str(output / "weights.json")])
     if tool.backend == "gaw":
         backend = [executable(config.gaw), "--project", str(config.root)]
         if tool.command[0] == "ffix":
@@ -483,12 +508,16 @@ def call(name, arguments, config):
     if status not in tool.statuses:
         raise ValueError((err.strip() or out.strip() or f"Tool exited with code {status}")[-2200:])
     output = Path(outputs["output"]) if "output" in outputs else None
-    if name == "gaw_terrain_artifacts" and status == 1:
-        if not (output / tool.report_file).is_file() or not (output / "artifacts-overlay.png").is_file():
-            raise ValueError((err.strip() or "Terrain analysis did not finish")[-2200:])
+    if status == 1 and tool.report_file and not (output / tool.report_file).is_file():
+        raise ValueError((err.strip() or out.strip() or "The check did not finish")[-2200:])
     report = call_report(tool, name, out, output, arguments)
-    if name == "gaw_terrain_artifacts" and status == 1 and report.get("pass") is not False:
-        raise ValueError((err.strip() or "Terrain analysis did not finish")[-2200:])
+    if status == 1 and name in {"gaw_terrain_artifacts", "gaw_deform_check"}:
+        if report.get("pass") is not False:
+            raise ValueError((err.strip() or "The check did not finish")[-2200:])
+        if name == "gaw_terrain_artifacts" and not (output / "artifacts-overlay.png").is_file():
+            raise ValueError((err.strip() or "Terrain analysis did not finish")[-2200:])
+    if name == "gaw_fbx" and report.get("passed") is not (status == 0):
+        raise ValueError((err.strip() or "FBX readback did not return a verdict")[-2200:])
     result = {"exit_code": status, "report": report}
     if tool.report_file == "bake-report.json":
         result["verification"] = json.loads((output / "FINAL-VERIFICATION.json").read_text(encoding="utf-8"))
