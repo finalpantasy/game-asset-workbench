@@ -10,6 +10,8 @@ import re
 import sys
 
 
+from vfx_physics import floor_segments, position_at
+
 ROOT = Path(__file__).resolve().parent
 MAX_PARTICLES = 4096
 MAX_RECIPE_BYTES = 256 * 1024
@@ -82,7 +84,7 @@ def preset(name):
 def validate_emitter(raw, effect_duration):
     required = {"name", "duration", "life", "color", "size"}
     if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - (
-        required | DEFAULTS.keys() | {"track"}
+        required | DEFAULTS.keys() | {"track", "floor"}
     ):
         raise ValueError("Each emitter needs name, duration, life, color, and size. Check unknown fields.")
     layer = {**DEFAULTS, **raw}
@@ -105,6 +107,13 @@ def validate_emitter(raw, effect_duration):
     interval(layer["life"], 0.01, 8, f"{name} life")
     if layer["style"] not in ("spark", "glow") or layer["blend"] not in ("add", "alpha"):
         raise ValueError(f"{name} style must be spark or glow and blend must be add or alpha")
+    if "floor" in raw:
+        floor = raw["floor"]
+        if not isinstance(floor, dict) or floor.keys() != {"height", "restitution", "friction"}:
+            raise ValueError(f"{name} floor needs height, restitution, and friction")
+        scalar(floor["height"], -1000, 1000, f"{name} floor height")
+        scalar(floor["restitution"], 0, 1, f"{name} floor restitution")
+        scalar(floor["friction"], 0, 1, f"{name} floor friction")
     colors = values(layer["color"], 2, f"{name} color")
     if any(not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color) for color in colors):
         raise ValueError(f"{name} colors must use #RRGGBB")
@@ -173,30 +182,20 @@ def compile_effect(recipe):
             if birth >= end:
                 raise ValueError(f"{layer['name']} emits at or after the effect ends")
             life = min(life, end - birth)
-            particles.append({
+            particle = {
                 "layer": index, "birth": birth, "life": life, "size": layer["size"],
                 "origin": [a + b * radius for a, b in zip(origin, offset_direction)],
                 "velocity": [a + b * layer["inherit_motion"] + c * speed
                              for a, b, c in zip(layer["velocity"], motion, velocity_direction)],
                 "gravity": layer["gravity"], "drag": layer["drag"],
-            })
+            }
+            if "floor" in layer:
+                particle["flight"], particle["floor_contacts"] = floor_segments(particle, layer["floor"])
+            particles.append(particle)
     if not particles:
         raise ValueError("Set an emission rate or a burst count")
     style = [{key: layer[key] for key in ("name", "style", "blend", "color", "trail")} for layer in layers]
     return dict(schema_version=1, duration=end, layers=style, particles=particles)
-
-
-def position_at(particle, age):
-    drag = particle["drag"]
-    power = drag * age
-    if power < 0.001:
-        travel = age * (1 - power / 2 + power * power / 6)
-        fall = age * age * (0.5 - power / 6 + power * power / 24)
-    else:
-        travel = (1 - math.exp(-power)) / drag
-        fall = (age - travel) / drag
-    return [origin + speed * travel + force * fall
-            for origin, speed, force in zip(particle["origin"], particle["velocity"], particle["gravity"])]
 
 
 def review(effect, time, emitter):
@@ -212,12 +211,15 @@ def review(effect, time, emitter):
     low, high = [math.inf] * 3, [-math.inf] * 3
     for particle in particles:
         life = particle["life"]
-        for portion in (0, 0.25, 0.5, 0.75, 1):
-            for axis, coord in enumerate(position_at(particle, life * portion)):
+        ages = [life * portion for portion in (0, 0.25, 0.5, 0.75, 1)]
+        ages.extend(segment["age"] for segment in particle.get("flight", ()))
+        for age in ages:
+            for axis, coord in enumerate(position_at(particle, age)):
                 low[axis] = min(low[axis], coord - particle["size"])
                 high[axis] = max(high[axis], coord + particle["size"])
     report = {"duration": duration, "particle_count": len(particles), "peak_active": peak,
-              "sampled_bounds": [low, high]}
+              "sampled_bounds": [low, high],
+              "floor_contacts": sum(p.get("floor_contacts", 0) for p in particles)}
     if emitter is not None and time is None:
         raise ValueError("Set a sample time when selecting an emitter")
     if time is not None:
@@ -241,6 +243,8 @@ def runtime_source(effect):
     for p in effect["particles"]:
         data = [p["layer"], p["birth"], p["life"], p["size"], p["drag"],
                 *p["origin"], *p["velocity"], *p["gravity"]]
+        for segment in p.get("flight", ()):
+            data.extend([segment["age"], *segment["origin"], *segment["velocity"], segment["gravity_y"]])
         rows.append('        "' + ",".join(map(str, data)) + '",')
     template = (ROOT / "vfx_particles.cs").read_text(encoding="utf-8")
     return template.replace("/* PARTICLE_ROWS */", "\n".join(rows))

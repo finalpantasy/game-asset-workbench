@@ -32,23 +32,34 @@ namespace GawVfx
             double[] p = Data[index];
             if (seconds < p[1] || seconds >= p[1] + p[2]) return false;
             double age = seconds - p[1];
-            double drag = p[4], power = age * drag;
+            double localAge = age, gravityY = p[12];
+            int origin = 5, velocity = 8;
+            for (int i = p.Length - 8; i >= 14; i -= 8)
+            {
+                if (age < p[i]) continue;
+                localAge -= p[i];
+                origin = i + 1;
+                velocity = i + 4;
+                gravityY = p[i + 7];
+                break;
+            }
+            double drag = p[4], power = localAge * drag;
             double travel, fall;
             if (power < 0.001)
             {
-                travel = age * (1 - power / 2 + power * power / 6);
-                fall = age * age * (0.5 - power / 6 + power * power / 24);
+                travel = localAge * (1 - power / 2 + power * power / 6);
+                fall = localAge * localAge * (0.5 - power / 6 + power * power / 24);
             }
             else
             {
                 travel = (1 - Math.Exp(-power)) / drag;
-                fall = (age - travel) / drag;
+                fall = (localAge - travel) / drag;
             }
             sample = new Sample {
                 Layer = (int)p[0],
-                X = p[5] + p[8] * travel + p[11] * fall,
-                Y = p[6] + p[9] * travel + p[12] * fall,
-                Z = p[7] + p[10] * travel + p[13] * fall,
+                X = p[origin] + p[velocity] * travel + p[11] * fall,
+                Y = p[origin + 1] + p[velocity + 1] * travel + gravityY * fall,
+                Z = p[origin + 2] + p[velocity + 2] * travel + p[13] * fall,
                 Size = p[3],
                 Progress = age / p[2],
                 Opacity = (1 - age / p[2]) * (1 - age / p[2])

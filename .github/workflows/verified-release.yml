@@ -48,7 +48,7 @@ jobs:
               "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
               "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
               "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
-              "vfx_flipbook.py", "vfx_render.js",
+              "vfx_flipbook.py", "vfx_render.js", "vfx_physics.py",
               "vfx_capture_review.py", "vfx_capture_review.html",
           )
           helpers = [Path("tools") / name for name in native_helpers]
