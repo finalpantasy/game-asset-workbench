@@ -2,17 +2,20 @@ use super::{lab_pixel, Sample};
 use image::{Luma, Rgba};
 use serde::Serialize;
 
-// Require both a purple result and a shift from the registered source.
+// A warm surface can pick up a visible pink cast while its b* remains positive.
+// Accept red-violet hues with little yellow, and require a shift from the source.
 pub(super) fn excess([_, a, b]: [f64; 3], [_, source_a, source_b]: [f64; 3]) -> Option<[f64; 2]> {
     let red = a - source_a;
     let blue = source_b - b;
-    (a >= 6.0 && b <= -6.0 && red >= 6.0 && blue >= 6.0).then_some([red, blue])
+    (a >= 6.0 && b <= 0.5 * a && red >= 6.0 && blue >= 6.0).then_some([red, blue])
 }
 
 #[derive(Default, Serialize)]
 pub struct Drift {
     pub before_pixels: u64,
     pub after_pixels: u64,
+    pub before_feathered_pixels: u64,
+    pub after_feathered_pixels: u64,
     pub after_bounds: Option<Sample>,
     pub locally_corrected_pixels: u64,
 }
@@ -23,12 +26,13 @@ impl Drift {
         source: [f64; 3],
         before: &Rgba<u16>,
         after: &Rgba<u16>,
-        x: u32,
-        y: u32,
+        [x, y]: [u32; 2],
+        feathered: bool,
     ) -> Luma<u8> {
         let before = excess(lab_pixel(before), source);
         let after = if let Some(after) = excess(lab_pixel(after), source) {
             self.after_pixels += 1;
+            self.after_feathered_pixels += u64::from(feathered);
             let [left, top, width, height] = self.after_bounds.unwrap_or([x, y, 1, 1]);
             let (min_x, min_y) = (left.min(x), top.min(y));
             self.after_bounds = Some([
@@ -42,6 +46,7 @@ impl Drift {
             0.0
         };
         self.before_pixels += u64::from(before.is_some());
+        self.before_feathered_pixels += u64::from(feathered && before.is_some());
         Luma([(after * 255.0).round() as u8])
     }
 }
