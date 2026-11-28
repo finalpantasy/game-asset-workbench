@@ -3,7 +3,9 @@
 //! file as an acceptance picture. Also the locked-places check for saved requests.
 use crate::requestcmd;
 use crate::Args;
+use image::ImageEncoder;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use wb_core::geom::dist;
 use wb_core::render::{self, Camera, Filter};
@@ -100,18 +102,30 @@ pub fn views_cmd(args: &Args) -> Result<(), String> {
             if pick.is_empty() {
                 return Err(format!("no saved views to render (file {})", file.display()));
             }
+            let mut names = HashSet::new();
+            let outputs = pick.iter().map(|v| {
+                let safe: String = v.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
+                if !names.insert(safe.to_ascii_lowercase()) {
+                    return Err(format!("Saved views produce the same filename: {safe}.png"));
+                }
+                let path = out.join(format!("{safe}.png"));
+                crate::output::check_new(&path)?;
+                Ok(path)
+            }).collect::<Result<Vec<_>, String>>()?;
             let model = Model::open(Path::new(glb))?;
             let textures = wb_core::model_textures(&model);
             let rest: Vec<Vec<_>> = model.meshes.iter().map(|m| m.pos.clone()).collect();
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
-            for v in pick {
+            for (v, path) in pick.into_iter().zip(outputs) {
                 let pose = requestcmd::posed(&model, &rest, v.clip.as_deref(), v.time);
                 let o = render::Options { cam: v.cam, w, h, background: crate::theme::VIEW_BG, filter: Filter::Smooth, positions: Some(&pose) };
                 let f = render::render(&model, &textures, &o, &|_, _| None);
-                let safe: String = v.name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-                let p = out.join(format!("{safe}.png"));
-                image::save_buffer(&p, &f.rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8).map_err(|e| format!("{}: {e}", p.display()))?;
-                println!("{}  {}", v.name, p.display());
+                crate::output::create_new(&path, |file| {
+                    image::codecs::png::PngEncoder::new(file)
+                        .write_image(&f.rgba, w as u32, h as u32, image::ExtendedColorType::Rgba8)
+                        .map_err(|error| error.to_string())
+                })?;
+                println!("{}  {}", v.name, path.display());
             }
             Ok(())
         }

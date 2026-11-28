@@ -528,9 +528,7 @@ pub fn rebuild_cmd(args: &Args) -> Result<(), String> {
     use wb_core::strap::{self, Params};
     let path = file_arg(args);
     let out = PathBuf::from(args.opt("--out").ok_or("strap-rebuild needs --out new.glb")?);
-    if out.exists() {
-        return Err(format!("{} exists; pick a new name", out.display()));
-    }
+    crate::output::check_new(&out)?;
     let model = Model::open(&path)?;
     let sh = shells::find(&model);
     let (card, body) = pick_shells(&sh, args)?;
@@ -602,7 +600,7 @@ pub fn rebuild_cmd(args: &Args) -> Result<(), String> {
     if let Some(dir) = out.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
-    std::fs::write(&out, &bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::output::write_new(&out, bytes.as_slice(), bytes.len() as u64)?;
     let m = &nm.meshes[sh[card].mesh];
     let mut prof: Vec<(f32, String)> = Vec::new();
     for &(v, a, face) in &built.meta {
@@ -891,9 +889,7 @@ pub fn check_cmd(args: &Args) -> Result<(), String> {
 pub fn line_repaint_cmd(args: &Args) -> Result<(), String> {
     let path = file_args(args).into_iter().next().ok_or("line-repaint needs FILE.glb")?;
     let out = PathBuf::from(args.opt("--out").ok_or("line-repaint needs --out NEW.glb")?);
-    if out == path {
-        return Err("--out must differ from the source".into());
-    }
+    crate::output::check_new(&out)?;
     let parse_box = |name: &str, s: &str| -> Result<Vec<f32>, String> {
         let v: Vec<f32> = s.split(',').map(|x| x.trim().parse::<f32>().map_err(|e| format!("{name} {x}: {e}"))).collect::<Result<_, _>>()?;
         if v.len() != 4 {
@@ -954,7 +950,7 @@ pub fn line_repaint_cmd(args: &Args) -> Result<(), String> {
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("bad image size")?.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
     let sw = wb_core::swap::swap(&model, &model.images[ii].name, &png.into_inner())?;
-    std::fs::write(&out, &sw.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    crate::output::write_new(&out, sw.bytes.as_slice(), sw.bytes.len() as u64)?;
     println!("check: only image {} changed (other buffer views and JSON verified by swap)", sw.image);
     println!("wrote {} ({} bytes)", out.display(), sw.bytes.len());
     Ok(())

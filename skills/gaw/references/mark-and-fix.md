@@ -28,7 +28,7 @@ Kinds: `mark` (point at a problem) and `fix my edit` (the request carries the or
 1. Edit into a new file. Never edit the source in place.
 2. `gaw compare source.glb cand.glb`: the changed parts must match the marked parts.
 3. `gaw requests locks latest cand.glb`: prints "Locks held", or lists moved places and exits 1. Locks compare by mesh and vertex number, so a candidate with different meshes or vertex counts cannot be checked place by place; the command says so. Then compare renders instead. Empty lock lists, malformed positions or vertex references, and invalid tolerances are errors; they never count as held locks.
-4. `gaw views` lists saved close-up views. `gaw views render cand.glb --out-dir DIR` draws the candidate from each one (posed, at the saved time). Render the stock file the same way and look at both pictures.
+4. `gaw views` lists saved close-up views. `gaw views render cand.glb --out-dir DIR` draws the candidate from each one at the saved pose and time. Render stock into a separate folder so both sets of PNGs keep their names.
 5. `gaw judge` against goldens (`references/judge.md`), with `--only` set to the marked parts.
 
 ## Defects as marks

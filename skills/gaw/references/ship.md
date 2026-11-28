@@ -7,6 +7,7 @@ What to know:
 - `--format auto` picks DXT1 only when every texel is opaque, else DXT5. Zidane's two sheets both come out DXT5 (about 21.3 MiB each at 4096; RGBA32 with mips is 85.3 MiB).
 - Mips are a 2x2 box on stored values, weighted by alpha. Alpha is rescaled per level so the share of texels at or above `--cutoff` (default 128) matches level 0. Tiny levels can only get close.
 - It decodes the result back and reports PSNR, cutout mismatches and coverage in `ship-report.json`. Read it. `--no-verify` skips this; do not.
+- Use a new output folder. Reusing an existing texture or report filename requires `--force`.
 - A sheet the game rebuilds at run time (FF9's blink sheet, the head render texture) must stay PNG: `--skip-blink` with `--blink-sheet`, or `--png-only`. One private-runtime test shipped the blink sheet as DXT5 and it blinked correctly, so treat that as allowed for the current plugin, not as a rule.
 - The HD plugin skips textures with more than one mip, so shipped sheets are not rebuilt at load.
 - Battle check (11-16, private runtime, both sheets DXT5 incl. the blink sheet): in battle the HD plugin rebuilt the PNG sheets (log "Rebuilt texture ... mips 13") and left the shipped ones alone, as in the field. A view-matched battle close-up pair (same camera and pose) differs by 46.7 dB masked PSNR and 12 silhouette pixels of 1.78M at 3840x2688: no row flip, color and mips match. The blink SOURCE box showed in battle in both builds (1 frame each, 13 and 14 px, face seen from behind; the battle camera lost Zidane after about 44 frames).

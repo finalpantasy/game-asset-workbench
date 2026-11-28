@@ -91,27 +91,46 @@ pub fn ship_cmd(args: &Args) -> Result<(), String> {
     let force = a.flag("--force");
     let json_out = a.flag("--json");
 
-    std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
-    let mut rows: Vec<Value> = Vec::new();
-    let (mut total_out, mut total_rgba) = (0usize, 0usize);
+    let report_path = out_dir.join("ship-report.json");
+    let mut names = std::collections::HashSet::from([String::from("ship-report.json")]);
+    let mut destinations = Vec::with_capacity(inputs.len());
     for input in &inputs {
-        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("input has no file name")?;
-        let name = input.file_name().unwrap().to_string_lossy().into_owned();
-        let dst = out_dir.join(&name);
+        let name = input.file_name().ok_or("input has no file name")?;
+        if !names.insert(name.to_string_lossy().to_lowercase()) {
+            return Err(format!("Texture output name conflicts with another output: {}", name.to_string_lossy()));
+        }
+        let dst = out_dir.join(name);
         if let (Ok(x), Ok(y)) = (input.canonicalize(), dst.canonicalize()) {
             if x == y {
                 return Err(format!("{} would overwrite its own input", dst.display()));
             }
         }
-        if dst.exists() && !force {
-            return Err(format!("{} exists (use --force to replace it)", dst.display()));
+        destinations.push(dst);
+    }
+    for path in destinations.iter().chain(std::iter::once(&report_path)) {
+        crate::project::get().ensure_not_game(path)?;
+        if !force {
+            crate::output::check_new(path)?;
         }
+    }
+    let write = |path: &Path, data: &[u8]| {
+        if force {
+            crate::output::replace(path, data)
+        } else {
+            crate::output::write_new(path, data, data.len() as u64)
+        }
+    };
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    let mut rows: Vec<Value> = Vec::new();
+    let (mut total_out, mut total_rgba) = (0usize, 0usize);
+    for (input, dst) in inputs.iter().zip(destinations) {
+        let stem = input.file_stem().map(|s| s.to_string_lossy().into_owned()).ok_or("input has no file stem")?;
         let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
         if ut::parse_header(&bytes).is_ok() {
             return Err(format!("{} is already a raw texture", input.display()));
         }
         if png_only.iter().any(|s| s.eq_ignore_ascii_case(&stem)) {
-            std::fs::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+            write(&dst, &bytes)?;
             rows.push(json!({"sheet": stem, "mode": "png-kept", "bytes": bytes.len()}));
             if !json_out {
                 println!("{stem}: kept as PNG ({:.2} MiB, copied unchanged)", mib(bytes.len()));
@@ -126,7 +145,7 @@ pub fn ship_cmd(args: &Args) -> Result<(), String> {
         let t0 = std::time::Instant::now();
         let shipped = ut::ship(rgba, w, h, &opts)?;
         let secs = t0.elapsed().as_secs_f64();
-        std::fs::write(&dst, &shipped.bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+        write(&dst, &shipped.bytes)?;
         let rgba32 = ut::data_len(Format::Rgba32, w, h, shipped.levels);
         let data = shipped.bytes.len() - ut::HEADER_LEN;
         total_out += data;
@@ -168,7 +187,8 @@ pub fn ship_cmd(args: &Args) -> Result<(), String> {
         "total_data_bytes_raw": total_out, "total_rgba32_with_mips_bytes": total_rgba,
         "note": "VRAM estimate = dataLength (the GPU copy). Unity also keeps a CPU copy of a loose texture unless it is made unreadable.",
     });
-    std::fs::write(out_dir.join("ship-report.json"), serde_json::to_string_pretty(&report).unwrap()).map_err(|e| e.to_string())?;
+    let report_json = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
+    write(&report_path, &report_json)?;
     if json_out {
         println!("{}", serde_json::to_string_pretty(&report).unwrap());
     } else {
