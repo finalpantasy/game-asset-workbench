@@ -50,6 +50,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Check a skinned model through every clip before export: candy-wrapper twists, volume loss at joints, arm through torso, bad weights | `deform-check cand.glb --ref stock.glb --out-dir NEW` | `references/weights.md` (deform-check section) |
 | Fit named facial landmarks on an existing head mesh and keep pins and masked areas fixed | `tools/face_fit.py` (Blender) | `references/inspect.md` (Fit head landmarks in Blender) |
 | Check a music loop or prioritize renders for an orchestra listening review | `tools/audio_review.py` | `../../docs/audio-review.md` |
+| Profile music bandwidth and verify timing after restoration | `tools/audio_remaster.py` | `../../docs/audio-review.md` |
 | Count pinched skin and folded (inside-out) triangles in every clip, stock and candidate side by side, with the worst triangles by mesh and joint; rigkit-based | `deform STOCK.glb CAND.glb [--json] [--render-dir NEW]` | `references/weights.md` (deform section) |
 | Erode a heightfield (droplets, then talus) with a mask that keeps placed features unchanged; get deposition and flow maps | `gaw terrain erode IN.hf.json --out-dir NEW [--mask M]` | `references/terrain.md` |
 | Gate a heightfield for procedural tells (periodic bumps, long straight ridges or gullies, an even beach or shallows band) | `gaw terrain artifacts IN.hf.json --out-dir NEW` | `references/terrain.md` |
