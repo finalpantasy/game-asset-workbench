@@ -32,6 +32,7 @@ mod lrview;
 mod terraincmd;
 mod charrefs;
 mod scenepatch;
+mod texturepaint;
 mod characterlayers;
 mod characterscene;
 mod smrpg;
@@ -80,6 +81,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       Place and paint a mask for a replacement, or preview loaded inputs with --patch-preview.
       --patch-out NEW exports the preview with the same placement and color options as scene-patch.
       --patch-purple-map shows the drift overlay after preview.
+  gaw view --page texture-paint [--paint-source ATLAS.png --paint-mask MASK.png --paint-strokes RECIPE.json]
+      Draw or replay masked paint and clone strokes. --paint-out NEW exports the atlas and recipe.
   gaw project [--json]
       Reports resolved project paths. All commands accept --project DIR (or GAW_PROJECT).
       Optional DIR/gaw-project.json: stock, parts, goldens, game_root; paths are relative to DIR.
@@ -101,6 +104,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
   gaw textures check BEFORE.png AFTER.png --mask MASK.png [--allow-alpha] [--require-change] [--json]
       Checks decoded pixels against an 8-bit grayscale Mark & Fix mask. Nonzero pixels may change.
       Alpha is protected by default. Exits 2 on a policy violation and 1 on an input error.
+  gaw textures paint SOURCE.png STROKES.json --mask MASK.png --out-dir NEW
+      Replays paint and clone strokes within a grayscale atlas mask.
   gaw swap [file.glb] (--image NAME | --image-index INDEX) --png painted.png --out new.glb [--json]
       Safe swap: writes a new file where only that texture changed, checks that every other
       byte block is identical, and says which parts the new paint shows on. Never overwrites.
@@ -194,6 +199,7 @@ const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--c", "--compare-layout", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
     "--at", "--strength", "--fit", "--defringe", "--purple-strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
+    "--paint-source", "--paint-mask", "--paint-strokes", "--paint-out",
     "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--layer-scene", "--layer-out", "--samples", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
 ];
@@ -296,7 +302,7 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     let args = Args(rest);
-    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir", "--scene-out", "--layer-out", "--patch-out"] {
+    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir", "--scene-out", "--layer-out", "--patch-out", "--paint-out"] {
         if let Some(output) = args.opt(key) {
             if let Err(error) = project::get().ensure_not_game(Path::new(output)) {
                 eprintln!("error: {error}");

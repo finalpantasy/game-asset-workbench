@@ -106,6 +106,11 @@ TOOLS = {
         Field("allow_alpha", "bool", "--allow-alpha", True),
         Field("require_change", "bool", "--require-change", True),
     ), (0, 2)),
+    "gaw_texture_paint": Tool("Replay paint and clone strokes inside a grayscale atlas mask and verify protected pixels.",
+                              "gaw", ("textures", "paint"), (
+        Field("source", "file"), Field("recipe", "file"), Field("mask", "file", "--mask"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="texture-paint.json"),
     "gaw_texture_usage": Tool("List textures and the GLB material slots using them.", "gaw",
                               ("textures", "--usage", "--json"), (Field("model", "file"),)),
     "gaw_extract_texture": Tool("Extract one embedded texture to a new file.", "gaw",
