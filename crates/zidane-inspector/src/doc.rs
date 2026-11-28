@@ -294,6 +294,7 @@ pub enum Slot {
     Inspect,
     A,
     B,
+    C,
 }
 
 pub enum Msg {

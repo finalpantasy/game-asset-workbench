@@ -192,4 +192,16 @@ Open **Safe swap**. Choose the original GLB, the texture, and the painted PNG, t
 `gaw` (no arguments) opens Compare. `gaw view --page compare|inspect|swap|mark ...` opens a page with files and part preselected. `--screenshot out.png` saves the window and exits. Windows are for people and for screenshots on a hidden desktop. When a command can answer, use the command.
 
 `roundtrip --out NEW.glb` now refuses existing outputs, including names created between validation and the write. It also applies installed-game destination protection. Use a new file name.
+
+### Compare layouts
+
+Open a GLB in each source you want to view. **Side by side** shows A and B. **Three-way** shows A, B, and C. **Swipe** uses one viewport for A and B. Drag the center divider to compare both models at the same angle.
+
+Use the A or B file menu to swap in an open source. Close-up mode lets you scroll to zoom. The **A/B details** panel and the **Changes** overlay use the current A/B pair.
+
+```sh
+gaw view --page compare --a stock.glb --b alternate.glb --c remodel.glb --compare-layout three-way
+```
+
+Set `--compare-layout swipe` to open the divider. A third GLB opens Three-way by default.
 undefined
