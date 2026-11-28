@@ -236,19 +236,25 @@ pub struct SwapResult {
     /// The swapped image's index in the file.
     pub image: usize,
     pub overlay: Option<ColorImage>,
+    pub mask: Option<crate::texturecmd::mask::MaskCheck>,
+    pub mask_report: Option<Result<crate::texturecmd::mask::Report, String>>,
 }
 
-pub fn spawn_swap(tx: Sender<Msg>, ctx: egui::Context, base: Arc<Doc>, image: usize, png: PathBuf, parts: Option<Arc<Parts>>) {
+pub type SwapKey = (usize, usize, PathBuf, Option<crate::texturecmd::mask::MaskCheck>);
+
+pub fn spawn_swap(tx: Sender<Msg>, ctx: egui::Context, base: Arc<Doc>, key: SwapKey, parts: Option<Arc<Parts>>) {
     std::thread::spawn(move || {
-        let key = (Arc::as_ptr(&base) as usize, image, png.clone());
+        let (_, image, png, mask) = &key;
+        let image = *image;
         let t0 = std::time::Instant::now();
         let r = (|| -> Result<Arc<SwapResult>, String> {
-            let bytes = std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?;
+            let bytes = std::fs::read(png).map_err(|e| format!("{}: {e}", png.display()))?;
             let (outcome, model) = crate::swapjob::run(&base.model, image, &bytes, parts.as_deref())?;
+            let mask_report = mask.as_ref().map(|check| check.compare_embedded(&base.model.images[image].bytes, &bytes));
             let label = format!("{} + {}", base.label, png.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
             let doc = Arc::new(from_model(model, &base.path, &label, parts.as_deref(), t0)?);
             let overlay = outcome.tex.as_ref().zip(doc.textures[image].as_ref()).and_then(|(td, t)| change_overlay(td, t));
-            Ok(Arc::new(SwapResult { base, png: png.clone(), outcome, doc, image, overlay }))
+            Ok(Arc::new(SwapResult { base, png: png.clone(), outcome, doc, image, overlay, mask: mask.clone(), mask_report }))
         })();
         let _ = tx.send(Msg::Swapped(key, r));
         ctx.request_repaint();
@@ -293,7 +299,7 @@ pub enum Slot {
 pub enum Msg {
     Loaded(Slot, PathBuf, Result<Arc<Doc>, String>),
     Compared(Arc<DiffView>),
-    Swapped((usize, usize, PathBuf), Result<Arc<SwapResult>, String>),
+    Swapped(SwapKey, Result<Arc<SwapResult>, String>),
     RelayoutProgress(String),
     Relayouted(Result<Arc<RelayoutResult>, String>),
 }

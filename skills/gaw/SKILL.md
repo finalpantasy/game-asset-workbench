@@ -28,6 +28,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Count triangles, dead triangles, unused texels | `report` | `references/inspect.md` |
 | See UV islands, shared texels, what paint touches | `uv --part NAME` | `references/inspect.md` |
 | Find which meshes use a texture or extract the original image for painting | `textures` | `references/inspect.md` |
+| Check a painted PNG against the full-sheet Mark & Fix mask before swapping it into a model | `textures check` | `references/inspect.md` |
 | Put new paint into a file, nothing else changes | `swap` | `references/inspect.md` |
 | Read what the user marked in the window | `requests show latest --json` | `references/mark-and-fix.md` |
 | Check an edit left locked places alone | `requests locks latest cand.glb` | `references/mark-and-fix.md` |
