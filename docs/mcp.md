@@ -78,6 +78,10 @@ An emitter can opt into floor impacts with height, restitution, and friction. Th
 
 Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, `xz`, or `3q` for three-quarter. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
 
+### Orchestral Audio Studio
+
+Set `--audio-library-config` when launching the server. Sync with `gaw_audio_library_sync`, search the resulting catalog with `gaw_audio_library_search`, and prepare a session with `gaw_audio_library_arrange`. Pass the resulting session path to `gaw_audio_mix`. The `gaw_audio_library_add` tool registers project-relative directories. [Audio library setup](audio-library.md)
+
 ### FFIX Capture Review
 
 Call `gaw_vfx_capture_review` with a project-relative `stock` capture directory, an optional `candidate`, and a new `output` directory. The report includes recorded cues, HP or status transitions, and a local `review.html`. Set `cue` to choose the opening alignment or use the default shared outcome cue. `encode_video` uses FFmpeg to export full videos from the local raw frames. [Native capture workflow](../skills/gaw-vfx/SKILL.md#review-native-ffix-captures)

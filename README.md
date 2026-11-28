@@ -33,6 +33,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Face Fit for Blender** moves named head landmarks within a painted mask and saves the result as a shape key. [Set up facial controls](skills/gaw/references/inspect.md#fit-head-landmarks-in-blender).
 - **Audio review** measures a music loop seam, writes a listening preview, and ranks renders for an orchestra listening review. [Review audio with PyMusicLooper and FADtk](docs/audio-review.md).
 - **Music Workshop** edits and mixes stems, masters to a loudness target and true-peak ceiling, and opens a browser studio for comparing bounces. [Mix and master music](docs/audio-mix.md).
+- **Orchestral Audio Studio** syncs local sample libraries, previews and arranges their audio in a browser, and sends a portable session to Music Workshop. [Connect audio libraries](docs/audio-library.md)
 - **Audio remaster review** profiles bandwidth and checks timeline and loop preservation after an offline repair. [Review Apollo and AudioSR trials](docs/audio-review.md#decide-which-sources-to-restore).
 - **Hair tool** (`hair`): rebuild hair cards from a flow field with strand-aligned UVs and a strand synthesizer, plus checks across UV seams.
 - **Strap tools** (`shells`, `strap-rebuild`, `strap-sweep`): find loose pieces of a mesh and rebuild a flat belt-strap card as a solid strap.

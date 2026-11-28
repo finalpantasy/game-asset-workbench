@@ -51,6 +51,7 @@ class Tool:
     statuses: tuple = (0,)
     json_output: bool = True
     report_file: str | None = None
+    read_only: bool | None = None
 
     def describe(self, name):
         return {
@@ -62,7 +63,7 @@ class Tool:
                 "required": [item.name for item in self.fields if not item.optional],
             },
             "annotations": {
-                "readOnlyHint": all(item.kind not in WRITES for item in self.fields),
+                "readOnlyHint": self.read_only if self.read_only is not None else all(item.kind not in WRITES for item in self.fields),
                 "destructiveHint": False,
             },
         }
@@ -326,6 +327,19 @@ TOOLS = {
     "gaw_audio_meter": Tool("Measure integrated loudness, loudness range, and true peak.", "mix", ("measure",), (
         Field("audio", "file"),
     )),
+    "gaw_audio_library_add": Tool("Register a project-relative directory of audio exports in the configured registry.", "library", ("add",), (
+        Field("id", "text", "--id"), Field("label", "text", "--label"), Field("directory", "dir", "--directory"),
+    ), read_only=False),
+    "gaw_audio_library_sync": Tool("Sync registered audio libraries, with optional incremental reuse of a prior catalog.", "library", ("sync",), (
+        Field("previous", "file", "--previous", True), Field("output", "new_dir", "--out-dir"),
+    ), report_file="sync-report.json"),
+    "gaw_audio_library_search": Tool("Search a local audio catalog by filename, folder, and library.", "library", ("search",), (
+        Field("catalog", "file", "--catalog"), *options("text", "query", "library"), *options("int", "limit", "offset"),
+    )),
+    "gaw_audio_library_arrange": Tool("Copy registered audio assets into a project and write a Music Workshop session.", "library", ("arrange",), (
+        Field("catalog", "file", "--catalog"), Field("layout", "file", "--layout"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="import-report.json"),
     "gaw_face_fit_setup": Tool("Create editable facial controls in a new Blender file.", "blender", ("setup",), (
         Field("scene", "file"), Field("output", "new_file"), Field("object", "text", "--object"),
         Field("config", "file", "--config"),
@@ -566,11 +580,18 @@ def call(name, arguments, config):
     else:
         script = {
             "audio": "audio_review.py", "remaster": "audio_remaster.py", "mix": "audio_mix.py",
+            "library": "audio_library.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
         if name == "gaw_audio_mix":
             argv.extend(["--project-root", str(config.root)])
+        if tool.backend == "library" and name != "gaw_audio_library_search":
+            if config.audio_library_config is None:
+                raise ValueError("Set --audio-library-config to a trusted registry when starting the server")
+            argv.extend(["--config", str(config.audio_library_config)])
+            if name == "gaw_audio_library_arrange":
+                argv.extend(["--project-root", str(config.root)])
         if name == "gaw_audio_loop":
             argv.extend(["--pymusiclooper", config.pymusiclooper])
         if name == "gaw_audio_rank":
@@ -678,11 +699,14 @@ def main():
     packaged = SCRIPTS.parent / ("gaw.exe" if os.name == "nt" else "gaw")
     parser.add_argument("--gaw", default=str(packaged) if packaged.is_file() else "gaw")
     parser.add_argument("--ffix-library", type=Path, help="Trusted FFIX reference library with its query helper")
+    parser.add_argument("--audio-library-config", type=Path, help="Trusted local audio library registry")
     parser.add_argument("--blender", default="blender")
     parser.add_argument("--pymusiclooper", default="pymusiclooper")
     parser.add_argument("--fadtk", default="fadtk")
     args = parser.parse_args()
     args.root = args.root.resolve()
+    if args.audio_library_config is not None:
+        args.audio_library_config = args.audio_library_config.resolve()
     if not args.root.is_dir():
         parser.error("--root needs an existing project directory")
     if args.ffix_library is not None:

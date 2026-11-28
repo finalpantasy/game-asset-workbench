@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAW Orchestral Audio Studio</title>
+<style>
+:root { color-scheme: dark; font: 14px system-ui,sans-serif; background: #11151d; color: #e7edf6;
+    --panel: #1a222e; --line: #364558; --muted: #acbacd; --mint: #9ee1cc; --ink: #131c27; }
+* { box-sizing: border-box; }
+body { max-width: 1480px; margin: auto; padding: 22px; }
+header, .bar, .actions, .level { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+header { justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: clamp(1.3rem,4vw,1.9rem); }
+h2 { font-size: 1rem; }
+main { display: grid; grid-template-columns: minmax(280px,.85fr) minmax(0,1.55fr); gap: 12px; align-items: start; }
+.panel { min-width: 0; border: 1px solid var(--line); padding: 13px; border-radius: 9px; background: var(--panel); }
+.stack { display: grid; gap: 11px; min-width: 0; }
+button, input, select { color: inherit; font: inherit; }
+button, input[type=text], input[type=number], select { background: #263446; border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--mint); }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+#bounce { font-weight: 650; background: var(--mint); color: #16322b; }
+#search { flex: 1; min-width: 130px; }
+#library { max-width: 210px; }
+#results { display: grid; gap: 5px; max-height: min(610px,65vh); overflow: auto; }
+.asset { display: grid; grid-template-columns: minmax(0,1fr) auto auto; gap: 6px; align-items: center; padding: 6px; border: 1px solid var(--line); border-radius: 5px; }
+.asset-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+small, #status, output, .muted { color: var(--muted); }
+.asset small, .clip small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#results .asset:hover { background: #202c3b; }
+audio { display: block; width: 100%; height: 38px; }
+#status { min-height: 1.4em; margin-top: 7px; overflow-wrap: anywhere; }
+#counter, #clock { font-variant-numeric: tabular-nums; }
+#preview-name { overflow-wrap: anywhere; }
+#waveform { min-height: 42px; border-radius: 4px; background: #111822; }
+label { display: flex; gap: 6px; align-items: center; }
+.edit { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px; }
+.edit label { display: grid; gap: 4px; }
+.edit .actions label { display: flex; }
+.edit input { width: 100%; min-width: 0; }
+.wide { grid-column: 1/-1; }
+#seek { flex: 1; min-width: 100px; accent-color: var(--mint); }
+#monitor { max-width: 90px; accent-color: var(--mint); }
+#meter { width: 75px; accent-color: var(--mint); }
+#scale { display: flex; justify-content: space-between; margin: 0 0 4px; padding-left: min(34%,135px); color: var(--muted); }
+#clips { display: grid; gap: 6px; }
+.clip { display: grid; grid-template-columns: minmax(80px, min(33%,135px)) minmax(0,1fr); align-items: center; gap: 7px; text-align: left; }
+.clip[aria-pressed=true] { border-color: var(--mint); }
+.clip-lane { position: relative; background: #111822; height: 22px; overflow: hidden; border-radius: 4px; }
+.clip-region { position: absolute; inset: 2px auto 2px 0; min-width: 3px; border-radius: 3px; background: #619ab2; }
+.clip[aria-pressed=true] .clip-region { background: var(--mint); }
+.clip-region.quiet { opacity: .32; }
+.playhead { position: absolute; z-index: 1; top: 0; bottom: 0; width: 1px; background: #fff0cc; }
+details summary { cursor: pointer; margin-bottom: 8px; }
+#bounce-link { color: var(--mint); }
+@media (max-width: 790px) { body {padding: 12px;} main {grid-template-columns: 1fr;} #results {max-height: 340px;} }
+</style>
+<header>
+    <h1>Orchestral Audio Studio</h1>
+    <div class="actions"><button id="sync">Sync libraries</button><output id="sync-state"></output></div>
+</header>
+<main>
+    <aside class="panel stack" aria-labelledby="library-heading">
+        <h2 id="library-heading">Audio library</h2>
+        <div class="bar"><input id="search" type="text" aria-label="Search audio" placeholder="Search strings, brass, takes…" maxlength="256">
+            <select id="library" aria-label="Library filter"><option value="">All libraries</option></select></div>
+        <div id="results" aria-label="Search results"></div>
+        <div class="bar"><button id="previous">Previous</button><button id="next">Next</button><output id="counter"></output></div>
+        <p class="muted" id="preview-name">Select an asset to preview</p>
+        <div id="waveform" aria-label="Preview waveform" hidden></div>
+        <audio id="preview" controls preload="metadata" aria-label="Library preview"></audio>
+        <details>
+            <summary>Add library folder</summary>
+            <div class="edit">
+                <label>Library ID<input id="new-id" type="text" placeholder="strings-exports" maxlength="40"></label>
+                <label>Display name<input id="new-label" type="text" placeholder="Strings exports" maxlength="80"></label>
+                <label class="wide">Absolute folder path<input id="new-path" type="text" placeholder="D:\Audio\Strings exports"></label>
+            </div>
+            <button id="add-library">Add and sync</button>
+        </details>
+    </aside>
+    <div class="stack">
+        <section class="panel stack" aria-labelledby="arrangement-heading">
+            <h2 id="arrangement-heading">Arrangement</h2>
+            <div class="bar">
+                <button id="play" disabled>Play mix</button>
+                <button id="stop" disabled>Stop</button>
+                <input id="seek" type="range" min="0" max="1" value="0" step="0.001" aria-label="Arrangement playhead">
+                <output id="clock">0.000 s</output>
+            </div>
+            <div class="level"><label>Monitor <input id="monitor" type="range" min="0" max="1" value=".5" step=".01"></label>
+                <meter id="meter" min="0" max="1" value="0" aria-label="Live monitor peak"></meter></div>
+            <div id="scale"><span>0 s</span><span id="end">0 s</span></div>
+            <div id="clips"></div>
+            <p class="muted" id="empty">Add an audio file from the library to start.</p>
+        </section>
+        <section class="panel stack" id="inspector" hidden aria-labelledby="clip-heading">
+            <h2 id="clip-heading">Clip</h2>
+            <div class="edit">
+                <label class="wide">Name<input id="clip-name" type="text" maxlength="80"></label>
+                <label>Timeline start (s)<input id="clip-at" type="number" min="0" max="1800" step=".001"></label>
+                <label>Source in (s)<input id="clip-in" type="number" min="0" max="1800" step=".001"></label>
+                <label>Source out (s)<input id="clip-out" type="number" min="0" max="1800" step=".001" placeholder="End"></label>
+                <label>Gain (dB)<input id="clip-gain" type="number" min="-96" max="24" step=".1"></label>
+                <label>Pan / balance<input id="clip-pan" type="number" min="-1" max="1" step=".01"></label>
+                <label>Fade in (s)<input id="clip-fadein" type="number" min="0" max="1800" step=".001"></label>
+                <label>Fade out (s)<input id="clip-fadeout" type="number" min="0" max="1800" step=".001"></label>
+                <div class="actions"><label><input id="clip-mute" type="checkbox"> Mute</label><label><input id="clip-solo" type="checkbox"> Solo</label></div>
+            </div>
+            <div class="actions"><button id="duplicate">Duplicate clip</button><button id="remove">Remove clip</button></div>
+        </section>
+        <section class="panel stack" aria-labelledby="bounce-heading">
+            <h2 id="bounce-heading">Save and bounce</h2>
+            <div class="bar">
+                <label>Session folder <input id="session" type="text" maxlength="64"></label>
+                <button id="save" disabled>Save session</button>
+                <button id="bounce" disabled>Bounce mix</button>
+            </div>
+            <a id="bounce-link" target="_blank" rel="noopener" hidden>Open mastering review</a>
+            <p id="status" role="status"></p>
+        </section>
+    </div>
+</main>
+<script src="wavesurfer.js"></script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const rate = 48000, clips = [], cache = new Map();
+let offset = 0, selected = -1, queryTimer, requestId = 0, busy = false;
+let context, monitor, analyser, graph = [], startClock = null, playhead = 0, animation, requestCount = 0;
+const meterData = new Float32Array(256);
+const preview = $("preview");
+const waveform = window.WaveSurfer?.create({container: "#waveform", height: 42, waveColor: "#719bb0",
+    progressColor: "#9ee1cc", cursorColor: "#f8e5ac", barWidth: 2, barGap: 1, interact: true, dragToSeek: true});
+let waveformRequest = 0;
+waveform?.on("interaction", time => { if (Number.isFinite(preview.duration)) preview.currentTime = time; });
+preview.addEventListener("timeupdate", () => {
+    if (waveform && !$("waveform").hidden) waveform.setTime(preview.currentTime);
+});
+const project = () => "mix-" + new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-");
+const status = message => { $("status").textContent = message; };
+$("session").value = project();
+
+async function api(route, data) {
+    const response = await fetch(route, data === undefined ? {} : {
+        method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
+    });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || response.statusText);
+    return body;
+}
+
+async function library() {
+    const request = ++requestId;
+    const params = new URLSearchParams({q: $("search").value, library: $("library").value, offset});
+    const data = await api("catalog?" + params);
+    if (request !== requestId) return;
+    const current = $("library").value;
+    const labels = Object.fromEntries(data.libraries.map(entry => [entry.id, entry.label]));
+    $("library").replaceChildren(new Option("All libraries", ""), ...data.libraries.map(entry =>
+        new Option(entry.label + (entry.online ? "" : " (offline)"), entry.id)));
+    $("library").value = current;
+    $("results").replaceChildren(...data.results.map(row => {
+        const item = document.createElement("div");
+        item.className = "asset";
+        const label = document.createElement("div"), title = document.createElement("div"), meta = document.createElement("small");
+        const name = row.path.split("/").at(-1);
+        title.className = "asset-name";
+        title.textContent = name;
+        title.title = row.path;
+        meta.textContent = (labels[row.library] || row.library) +
+            (row.seconds === null ? "" : " · " + row.seconds.toFixed(2) + " s");
+        label.append(title, meta);
+        const previewButton = document.createElement("button");
+        previewButton.textContent = "Preview";
+        previewButton.setAttribute("aria-label", "Preview " + name);
+        previewButton.addEventListener("click", () => {
+            pause();
+            $("preview-name").textContent = name;
+            const url = "audio/" + row.id, request = ++waveformRequest;
+            $("waveform").hidden = true;
+            preview.src = url;
+            preview.play().catch(error => { if (request === waveformRequest) status(error.message); });
+            if (waveform && row.size <= 24 * 1024 ** 2) {
+                waveform.load(url).then(() => {
+                    if (request === waveformRequest) {
+                        $("waveform").hidden = false;
+                        waveform.setTime(preview.currentTime);
+                    }
+                }).catch(() => {});
+            }
+        });
+        const add = document.createElement("button");
+        add.textContent = "Add";
+        add.setAttribute("aria-label", "Add " + name);
+        add.addEventListener("click", () => {
+            if (clips.length >= 16) { status("The mixer accepts up to 16 clips."); return; }
+            pause();
+            clips.push({id: row.id, size: row.size, seconds: row.seconds, name: name.slice(0, 80),
+                at: 0, in: 0, out: null, gain: 0, pan: 0, fadein: 0, fadeout: 0, mute: false, solo: false});
+            select(clips.length - 1);
+        });
+        item.append(label, previewButton, add);
+        return item;
+    }));
+    $("counter").value = data.total ? (offset + 1) + "–" + (offset + data.results.length) + " of " + data.total : "0 assets";
+    $("previous").disabled = offset === 0;
+    $("next").disabled = offset + data.results.length >= data.total;
+    $("sync-state").value = data.libraries.length + (data.libraries.length === 1 ? " library" : " libraries");
+}
+
+function refresh() { library().catch(error => status(error.message)); }
+$("search").addEventListener("input", () => { offset = 0; clearTimeout(queryTimer); queryTimer = setTimeout(refresh, 160); });
+$("library").addEventListener("change", () => { offset = 0; refresh(); });
+$("previous").addEventListener("click", () => { offset = Math.max(0, offset - 100); refresh(); });
+$("next").addEventListener("click", () => { offset += 100; refresh(); });
+
+async function sync(route, data) {
+    if (busy) return;
+    pause();
+    setBusy(true);
+    try {
+        const report = await api(route, data);
+        cache.clear();
+        status(report.assets + " assets · " + report.added + " added · " + report.changed + " changed · " + report.removed + " removed");
+        offset = 0;
+        await library();
+    } catch (error) { status(error.message); }
+    finally { setBusy(false); }
+}
+$("sync").addEventListener("click", () => sync("sync", {}));
+$("add-library").addEventListener("click", () => sync("add", {
+    id: $("new-id").value, label: $("new-label").value, directory: $("new-path").value
+}));
+
+const keys = ["at", "in", "out", "gain", "pan", "fadein", "fadeout"];
+const out = clip => clip.out ?? clip.seconds ?? clip.in + 1;
+const end = clip => clip.at + Math.max(0, out(clip) - clip.in);
+const length = () => Math.max(0, ...clips.map(end));
+const audible = clip => !clip.mute && (clip.solo || !clips.some(row => row.solo));
+
+function drawTracks() {
+    const span = Math.max(.001, length());
+    $("end").textContent = span.toFixed(3) + " s";
+    $("seek").max = span;
+    $("clips").replaceChildren(...clips.map((clip, index) => {
+        const button = document.createElement("button"), text = document.createElement("small");
+        const lane = document.createElement("span"), region = document.createElement("span"), marker = document.createElement("span");
+        button.className = "clip";
+        button.setAttribute("aria-pressed", String(index === selected));
+        button.addEventListener("click", () => { select(index); $("clips").children[index].focus(); });
+        text.textContent = clip.name;
+        text.title = clip.name;
+        lane.className = "clip-lane";
+        region.className = "clip-region" + (audible(clip) ? "" : " quiet");
+        region.style.left = 100 * clip.at / span + "%";
+        region.style.width = 100 * (end(clip) - clip.at) / span + "%";
+        marker.className = "playhead";
+        lane.append(region, marker);
+        button.append(text, lane);
+        return button;
+    }));
+    $("empty").hidden = clips.length > 0;
+    setBusy(busy);
+    clock();
+}
+
+function select(index) {
+    selected = index;
+    const clip = clips[index];
+    $("inspector").hidden = !clip;
+    if (clip) {
+        $("clip-name").value = clip.name;
+        for (const key of keys) $("clip-" + key).value = clip[key] ?? "";
+        for (const key of ["mute", "solo"]) $("clip-" + key).checked = clip[key];
+    }
+    drawTracks();
+}
+
+function setBusy(value) {
+    busy = value;
+    for (const id of ["sync", "add-library"]) $(id).disabled = busy;
+    for (const id of ["save", "bounce"]) $(id).disabled = busy || !clips.length;
+    $("play").disabled = !clips.length;
+    $("stop").disabled = startClock === null && playhead === 0;
+}
+
+$("clip-name").addEventListener("input", event => {
+    if (event.target.value.trim()) { clips[selected].name = event.target.value; drawTracks(); }
+});
+for (const key of keys) $("clip-" + key).addEventListener("input", event => {
+    const input = event.target;
+    if (!input.validity.valid || (key !== "out" && input.value === "")) return;
+    const clip = clips[selected];
+    if (key !== "gain" && key !== "pan") pause();
+    clip[key] = input.value === "" ? null : input.valueAsNumber;
+    updateGains();
+    drawTracks();
+});
+for (const key of ["mute", "solo"]) $("clip-" + key).addEventListener("input", event => {
+    clips[selected][key] = event.target.checked;
+    updateGains();
+    drawTracks();
+});
+$("remove").addEventListener("click", () => {
+    pause();
+    const [removed] = clips.splice(selected, 1);
+    if (!clips.some(clip => clip.id === removed.id)) cache.delete(removed.id);
+    select(Math.min(selected, clips.length - 1));
+});
+$("duplicate").addEventListener("click", () => {
+    if (clips.length >= 16) return;
+    pause();
+    const copy = {...clips[selected], name: clips[selected].name.slice(0, 75) + " copy"};
+    clips.splice(selected + 1, 0, copy);
+    select(selected + 1);
+});
+
+function validation() {
+    for (const clip of clips) {
+        if (out(clip) <= clip.in || (clip.seconds !== null && out(clip) > clip.seconds + .0001) ||
+            Math.max(clip.fadein, clip.fadeout) > out(clip) - clip.in || end(clip) > 1800) {
+            throw new Error("Check trim, fades, and placement for " + clip.name + ".");
+        }
+    }
+    if (!clips.some(audible)) throw new Error("Unmute or solo an audible clip.");
+}
+
+function clock() {
+    $("clock").value = playhead.toFixed(3) + " s";
+    $("seek").value = playhead;
+    const ratio = playhead / Math.max(.001, length());
+    for (const marker of $("clips").querySelectorAll(".playhead")) marker.style.left = Math.min(100, ratio * 100) + "%";
+}
+
+function pause() {
+    requestCount++;
+    if (startClock !== null) {
+        playhead = Math.max(0, Math.min(length(), context.currentTime - startClock));
+        if ($("status").textContent === "Live arrangement playback") status("Playback paused.");
+    }
+    startClock = null;
+    for (const {source, nodes} of graph) {
+        source.stop();
+        for (const node of nodes) node.disconnect();
+    }
+    graph = [];
+    cancelAnimationFrame(animation);
+    $("play").textContent = "Play mix";
+    $("meter").value = 0;
+    setBusy(busy);
+    clock();
+}
+
+function follow() {
+    if (startClock === null) return;
+    playhead = Math.min(length(), Math.max(0, context.currentTime - startClock));
+    clock();
+    analyser.getFloatTimeDomainData(meterData);
+    $("meter").value = Math.min(1, Math.max(...meterData.map(Math.abs)));
+    if (playhead >= length()) { pause(); return; }
+    animation = requestAnimationFrame(follow);
+}
+
+const db = value => 10 ** (value / 20);
+function panner(channels) {
+    if (channels === 1) {
+        const node = context.createStereoPanner();
+        node.connect(monitor);
+        return {input: node, nodes: [node], set: value => node.pan.setTargetAtTime(value, context.currentTime, .008)};
+    }
+    const split = context.createChannelSplitter(2), output = context.createChannelMerger(2);
+    const left = context.createGain(), right = context.createGain();
+    split.connect(left, 0); split.connect(right, 1);
+    left.connect(output, 0, 0); right.connect(output, 0, 1);
+    output.connect(monitor);
+    return {input: split, nodes: [split, left, right, output], set: value => {
+        left.gain.setTargetAtTime(Math.cos(Math.max(0, value) * Math.PI / 2), context.currentTime, .008);
+        right.gain.setTargetAtTime(Math.cos(Math.max(0, -value) * Math.PI / 2), context.currentTime, .008);
+    }};
+}
+
+function updateGains() {
+    if (!context) return;
+    for (const entry of graph) {
+        const {clip, pan, level} = entry;
+        level.gain.setTargetAtTime(audible(clip) ? db(clip.gain) : 0, context.currentTime, .008);
+        pan.set(clip.pan);
+    }
+}
+
+async function decode(clip) {
+    if (cache.has(clip.id)) return cache.get(clip.id);
+    if (clip.size > 128 * 1024 ** 2) throw new Error("Use Bounce for files larger than 128 MiB.");
+    const response = await fetch("audio/" + clip.id);
+    if (!response.ok) throw new Error("Sync before auditioning " + clip.name + ".");
+    const buffer = await context.decodeAudioData(await response.arrayBuffer());
+    if (buffer.duration > 1800 || buffer.numberOfChannels > 2) throw new Error("Live preview needs mono or stereo clips up to 30 minutes.");
+    const used = [...cache.values()].reduce((sum, item) => sum + item.length * item.numberOfChannels * 4, 0);
+    if (used + buffer.length * buffer.numberOfChannels * 4 > 512 * 1024 ** 2) throw new Error("Live preview cache is full. Bounce to hear the full arrangement.");
+    cache.set(clip.id, buffer);
+    return buffer;
+}
+
+async function play() {
+    if (startClock !== null) { pause(); return; }
+    const request = ++requestCount;
+    const snapshot = clips.slice();
+    $("preview").pause();
+    $("play").disabled = true;
+    try {
+        if (!context) {
+            context = new AudioContext({sampleRate: rate});
+            monitor = context.createGain();
+            analyser = context.createAnalyser();
+            analyser.fftSize = 256;
+            monitor.gain.value = Number($("monitor").value);
+            monitor.connect(analyser);
+            analyser.connect(context.destination);
+        }
+        await context.resume();
+        for (const clip of snapshot) {
+            const buffer = await decode(clip);
+            if (request !== requestCount) return;
+            clip.seconds = buffer.duration;
+        }
+        validation();
+        if (playhead >= length()) playhead = 0;
+        const scheduled = context.currentTime + .035;
+        for (const clip of clips) {
+            if (end(clip) <= playhead) continue;
+            const buffer = cache.get(clip.id);
+            const skip = Math.max(0, playhead - clip.at);
+            const when = scheduled + Math.max(0, clip.at - playhead);
+            const duration = out(clip) - clip.in;
+            const attack = context.createGain(), release = context.createGain(), level = context.createGain();
+            const pan = panner(buffer.numberOfChannels);
+            const source = context.createBufferSource();
+            source.buffer = buffer;
+            source.connect(attack); attack.connect(release); release.connect(level); level.connect(pan.input);
+            attack.gain.setValueAtTime(clip.fadein ? Math.min(1, skip / clip.fadein) : 1, when);
+            if (clip.fadein > skip) attack.gain.linearRampToValueAtTime(1, when + clip.fadein - skip);
+            release.gain.setValueAtTime(clip.fadeout ? Math.min(1, (duration - skip) / clip.fadeout) : 1, when);
+            if (clip.fadeout) {
+                const remaining = duration - skip;
+                if (remaining > clip.fadeout) release.gain.setValueAtTime(1, when + remaining - clip.fadeout);
+                release.gain.linearRampToValueAtTime(0, when + remaining);
+            }
+            level.gain.value = audible(clip) ? db(clip.gain) : 0;
+            pan.set(clip.pan);
+            source.start(when, clip.in + skip, duration - skip);
+            graph.push({clip, source, level, pan, nodes: [source, attack, release, level, ...pan.nodes]});
+        }
+        startClock = scheduled - playhead;
+        drawTracks();
+        $("play").textContent = "Pause mix";
+        status("Live arrangement playback");
+        animation = requestAnimationFrame(follow);
+    } catch (error) { pause(); status(error.message); }
+    finally { setBusy(busy); }
+}
+$("play").addEventListener("click", play);
+$("stop").addEventListener("click", () => { pause(); playhead = 0; clock(); setBusy(busy); status("Playback stopped."); });
+$("seek").addEventListener("change", event => {
+    const target = event.target.valueAsNumber, resume = startClock !== null;
+    pause(); playhead = target; clock();
+    if (resume) play();
+});
+$("monitor").addEventListener("input", event => {
+    if (monitor) monitor.gain.setTargetAtTime(event.target.valueAsNumber, context.currentTime, .01);
+});
+
+function frames(seconds) { return Math.round(seconds * rate); }
+async function save(bounce) {
+    if (busy) return;
+    setBusy(true);
+    $("bounce-link").hidden = true;
+    try {
+        validation();
+        const layout = {sample_rate: rate, clips: clips.map(clip => ({ id: clip.id, name: clip.name,
+            in_sample: frames(clip.in), out_sample: clip.out === null ? null : frames(clip.out), at_sample: frames(clip.at),
+            fade_in_samples: frames(clip.fadein), fade_out_samples: frames(clip.fadeout),
+            gain_db: clip.gain, pan: clip.pan, mute: clip.mute, solo: clip.solo }))};
+        status(bounce ? "Bouncing through Music Workshop…" : "Copying sources into the session…");
+        const result = await api("arrange", {name: $("session").value, layout, bounce});
+        status(result.render_error ? "Saved " + result.session + ". Bounce failed: " + result.render_error :
+            "Saved " + result.session + " with " + result.copies + " source files.");
+        if (result.studio) { $("bounce-link").href = result.studio; $("bounce-link").hidden = false; }
+        $("session").value = project();
+    } catch (error) { status(error.message); }
+    finally { setBusy(false); }
+}
+$("save").addEventListener("click", () => save(false));
+$("bounce").addEventListener("click", () => save(true));
+refresh();
+drawTracks();
+</script>
+</html>
