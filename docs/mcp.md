@@ -25,6 +25,12 @@ Set `--blender`, `--pymusiclooper`, or `--fadtk` at launch to use a separate ins
 
 To use FFIX lookup, set `--ffix-library` when you start the server. Choose a trusted reference library because GAW runs its Python query helper.
 
+## Rigging and character export
+
+1. Run `gaw_weights` with a candidate `model`, a skinned `reference`, and a new `output` folder. Set `adopt_skeleton` for a bare mesh and look for `weighted.glb` and `weights.json` in the output.
+2. Use `gaw_deform_check` on the weighted GLB and its reference. A check that finds a problem returns exit code 1, `report.pass` set to false, and the review sheets. In the desktop app, use **Compare → Review candidate → Check deformation**.
+3. Export with `gaw_fbx` and look for `report.passed` in the readback. The output includes the FBX, textures, and images comparing the export and source from matched views.
+
 ## Terrain
 
 In the desktop window, open **Terrain** to view the hillshade, check results, and artifact overlay for a heightfield. MCP clients can run those operations with the tools below.

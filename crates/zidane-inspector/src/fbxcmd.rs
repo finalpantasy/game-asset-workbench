@@ -186,11 +186,12 @@ fn readback(file: &Path, out: &Path, ex: &fbx::Export) -> Result<(), String> {
         println!("  view {name}: {bad} px differ by more than 24 ({:.4}%), largest channel difference {maxd}", frac * 100.0);
         rows.push(json!({"view": name, "pixels_over_24": bad, "fraction": frac, "max_channel_diff": maxd, "clip": c.map(|i| orig.clips[i].clone()), "time": if c.is_some() { t } else { 0.0 }}));
     }
-    let report = json!({"fbx_meshes": summary, "views": rows, "worst_fraction": worst_frac});
+    let passed = worst_frac <= 0.001;
+    let report = json!({"passed": passed, "fbx_meshes": summary, "views": rows, "worst_fraction": worst_frac});
     let rp = dir.join("readback.json");
     std::fs::write(&rp, serde_json::to_string_pretty(&report).unwrap()).map_err(|e| format!("{}: {e}", rp.display()))?;
     println!("  read-back pictures and {} in {}", rp.file_name().unwrap().to_string_lossy(), dir.display());
-    if worst_frac > 0.001 {
+    if !passed {
         return Err(format!("read-back: the FBX renders differently from the GLB ({:.3}% of pixels); see {}", worst_frac * 100.0, dir.display()));
     }
     println!("  read-back OK: the FBX renders the same as the GLB in {} views", views.len());

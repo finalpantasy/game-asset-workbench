@@ -15,7 +15,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 ## What it does
 
 - **Compare**: put an original model and a candidate side by side. Changed triangles turn magenta, dead triangles turn red, and a panel lists changed pixels per texture and per model part. Parts the candidate leaves alone get a green "Untouched" tag.
-- **Review candidate**: in Compare, see whether the latest request for A still holds on B, select a saved close-up for both models, and export B to an empty folder with FBX readback. The readback checks the exported file; FFIX behavior needs a private game run.
+- **Review candidate**: in Compare, see whether the latest request for A still holds on B, select a saved close-up, check B for animation deformation, or export B with FBX readback. Check FFIX behavior in a private game run.
 - **Inspect**: check one file. Click a part and see where it sits on the texture, how many triangles show the same pixels (so you know what a brush stroke will also paint), how dense the pixels are, and which parts mirror, stack or fold onto each other.
 - **Safe swap**: drop a painted PNG into a copy of a GLB. The tool proves that only that texture changed (every other byte block, the JSON and every mesh match) and never overwrites a file.
 - **Mark & fix**: mark what is wrong on the model or the texture, then either write a request an AI assistant can read (screenshot, masks, marked triangles by part) or make a rough edit yourself with shape and paint brushes and save it as a new file with the checks run for you.

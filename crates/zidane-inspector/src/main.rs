@@ -61,7 +61,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       [--mask MASK.png [--allow-alpha] [--require-change]].
       Checks: --click-model X,Y clicks the model view once (fractions of the view);
       --screenshot saves the window when loading is done and closes it. A load or capture failure exits with an error.
-      --review-export DIR runs FBX readback on the Compare candidate (B) and shows its result in Review candidate.
+      --review-deform DIR checks the Compare candidate (B) against A through its animation poses.
+      --review-export DIR runs FBX readback on B. Both show their results in Review candidate.
       Mark & fix page: --page mark [--mark-script FILE] runs scripted marks, strokes and saves
       (one command per line, see workbench/README.md) and --requests-dir DIR saves requests there.
   gaw view [field.hf.json] --page terrain [--screenshot out.png]
@@ -177,7 +178,7 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 file.glb defaults to the stock export; --parts defaults to the UV kit's parts folder.";
 
 const VALUE_OPTS: &[&str] = &[
-    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export",
+    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
     "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
@@ -277,7 +278,7 @@ fn main() -> std::process::ExitCode {
         std::process::exit(2);
     }
     let args = Args(rest);
-    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--render-dir"] {
+    for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir"] {
         if let Some(output) = args.opt(key) {
             if let Err(error) = project::get().ensure_not_game(Path::new(output)) {
                 eprintln!("error: {error}");

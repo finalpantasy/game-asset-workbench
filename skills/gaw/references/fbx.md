@@ -2,6 +2,8 @@
 
 `gaw fbx FILE.glb --out DIR` writes a binary FBX 7.4 plus the texture PNGs it names. Memoria (the FF9 mod loader) reads `<model path>.fbx` from a mod folder before the stock prefab (`ModelFactory.cs`), so an edited mesh loads as a custom model with no other change. Flags: `gaw help`.
 
+MCP clients can use `gaw_fbx` to export and read back the file in one call. [Rigging and export over MCP](../../../docs/mcp.md#rigging-and-character-export)
+
 ## Run it
 
 1. `gaw fbx cand.glb --out NEWDIR --readback`. The summary lists bones, meshes, vertex and triangle counts and the two self-check errors.

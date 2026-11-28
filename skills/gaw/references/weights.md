@@ -2,6 +2,8 @@
 
 Two commands for a new or remeshed character that must run on FF9's 27-bone field skeleton and then go through `gaw fbx`. `gaw weights` gives the new mesh its skin weights from a stock model. `gaw deform-check` poses the result through every clip and fails it if it tears, collapses, passes through itself or carries bad weights. Flags: `gaw help`.
 
+In Compare, open the reference as A and the candidate as B. Select **Check deformation** under **Review candidate** and choose an empty output folder. MCP clients can run `gaw_weights` and `gaw_deform_check` on the same inputs. [Rigging and export over MCP](../../../docs/mcp.md#rigging-and-character-export)
+
 ## Order
 
 1. Fit the new mesh to the stock rest pose in Blender: same scale (the mesh as tall as stock's), standing where stock stands, apply all transforms. Two ways in:
