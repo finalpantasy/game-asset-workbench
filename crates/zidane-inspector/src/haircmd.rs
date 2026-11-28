@@ -549,6 +549,65 @@ pub struct RunOut {
     pub passed: bool,
 }
 
+fn sheet_preview(texture: &Texture, charts: &[Chart], scale: f64) -> image::RgbaImage {
+    let level = if texture.w.max(texture.h) <= 1024 {
+        0
+    } else {
+        1 + texture.mips.iter().position(|mip| mip.w.max(mip.h) <= 1024)
+            .expect("the mip chain reaches one pixel")
+    };
+    let (width, height, source) = texture.level(level);
+    let mut preview = image::RgbaImage::new(width as u32, height as u32);
+    for ((x, y, pixel), texel) in preview.enumerate_pixels_mut().zip(source.chunks_exact(4)) {
+        let alpha = f32::from(texel[3]) / 255.0;
+        let checker = if (x / 16 + y / 16) % 2 == 0 { 0.8 } else { 0.6 };
+        for c in 0..3 {
+            pixel[c] = (f32::from(texel[c]) * alpha + 255.0 * (1.0 - alpha) * checker) as u8;
+        }
+        pixel[3] = 255;
+    }
+    let project = |value: f64, from: usize, to: usize| {
+        ((value * to as f64 / from as f64) as u32).min(to as u32 - 1)
+    };
+    for (index, chart) in charts.iter().enumerate() {
+        let x0 = project(chart.at[0], texture.w, width);
+        let y0 = project(chart.at[1], texture.h, height);
+        let x1 = project(chart.at[0] + (chart.hi[0] - chart.lo[0]) * scale, texture.w, width);
+        let y1 = project(chart.at[1] + (chart.hi[1] - chart.lo[1]) * scale, texture.h, height);
+        let [r, g, b] = hue(index);
+        let color = image::Rgba([r, g, b, 255]);
+        for x in x0..=x1 {
+            preview.put_pixel(x, y0, color);
+            preview.put_pixel(x, y1, color);
+        }
+        for y in y0..=y1 {
+            preview.put_pixel(x0, y, color);
+            preview.put_pixel(x1, y, color);
+        }
+    }
+    preview
+}
+
+#[cfg(test)]
+mod preview_tests {
+    use super::*;
+
+    #[test]
+    fn sheet_preview_tracks_atlases_below_and_above_one_thousand_pixels() {
+        for (size, expected) in [(128, 128), (1536, 768)] {
+            let texture = Texture::new(size, size, vec![0; size * size * 4]);
+            let chart = Chart {
+                tris: vec![], region: 0, lock: 0, lo: [0.0, 0.0], hi: [64.0, 64.0],
+                at: [size as f64 - 32.0, size as f64 - 32.0],
+            };
+            let preview = sheet_preview(&texture, &[chart], 1.0);
+            assert_eq!(preview.dimensions(), (expected, expected));
+            assert_eq!(preview.get_pixel(expected - 1, expected - 1).0[..3], hue(0));
+            assert_eq!(preview.get_pixel(0, 0).0, [204, 204, 204, 255]);
+        }
+    }
+}
+
 fn run(args: &Args, ri: &RunIn) -> Result<RunOut, String> {
     let t0 = ri.t0;
     let input = ri.input;
@@ -558,6 +617,9 @@ fn run(args: &Args, ri: &RunIn) -> Result<RunOut, String> {
     let sheet_name = opt(args, "--sheet").unwrap_or("98_0");
     let image = model.images.iter().position(|i| i.name.trim_end_matches(".png") == sheet_name).ok_or(format!("no image named {sheet_name}"))?;
     let size: usize = num(args, "--size", 4096)?;
+    if size == 0 {
+        return Err("--size must be positive".into());
+    }
     let pad: usize = num(args, "--pad", 8)?;
     let mut style = Style::default();
     style.seed = num(args, "--seed", style.seed)?;
@@ -1300,36 +1362,8 @@ fn run(args: &Args, ri: &RunIn) -> Result<RunOut, String> {
     }
     save_png(&out.join("locks-regions-strand-error.png"), dbg_px * 4, dbg_px * 3, &dbg)?;
     }
-    let small = 1024;
-    let mut prev = vec![0u8; small * small * 4];
-    let (pw, ph, pp) = new_tex.level((size / small).trailing_zeros() as usize);
-    for y in 0..ph.min(small) {
-        for x in 0..pw.min(small) {
-            let o = (y * pw + x) * 4;
-            let a = pp[o + 3] as f32 / 255.0;
-            for c in 0..3 {
-                prev[(y * small + x) * 4 + c] = (pp[o + c] as f32 * a + 255.0 * (1.0 - a) * if (x / 16 + y / 16) % 2 == 0 { 0.8 } else { 0.6 }) as u8;
-            }
-            prev[(y * small + x) * 4 + 3] = 255;
-        }
-    }
-    for (ci, c) in charts.iter().enumerate() {
-        let k = size / small;
-        let (x0, y0) = (c.at[0] as usize / k, c.at[1] as usize / k);
-        let (x1, y1) = (((c.at[0] + (c.hi[0] - c.lo[0]) * scale) as usize / k).min(small - 1), ((c.at[1] + (c.hi[1] - c.lo[1]) * scale) as usize / k).min(small - 1));
-        let col = hue(ci);
-        for x in x0..=x1 {
-            for y in [y0, y1] {
-                prev[(y * small + x) * 4..(y * small + x) * 4 + 3].copy_from_slice(&col);
-            }
-        }
-        for y in y0..=y1 {
-            for x in [x0, x1] {
-                prev[(y * small + x) * 4..(y * small + x) * 4 + 3].copy_from_slice(&col);
-            }
-        }
-    }
-    save_png(&out.join("textures").join("sheet-preview.png"), small, small, &prev)?;
+    sheet_preview(&new_tex, &charts, scale).save(out.join("textures/sheet-preview.png"))
+        .map_err(|error| format!("Save hair sheet preview: {error}"))?;
 
     // Report.
     let mut join_list: Vec<&hair::Join> = ours.iter().collect();
