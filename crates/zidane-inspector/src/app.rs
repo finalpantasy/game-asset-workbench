@@ -15,6 +15,8 @@ use wb_core::uv;
 
 #[path = "markpage.rs"]
 mod markpage;
+#[path = "terrainpage.rs"]
+mod terrainpage;
 
 const FRONT: f32 = std::f32::consts::PI;
 const BACK: f32 = 0.0;
@@ -30,6 +32,7 @@ enum Page {
     Inspect,
     Swap,
     Mark,
+    Terrain,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -172,6 +175,7 @@ struct App {
     want_part: Option<String>,
     styled: bool,
     mark: markpage::Mark,
+    terrain: terrainpage::TerrainPage,
 }
 
 fn show_swap_mask_report(
@@ -259,7 +263,8 @@ pub fn run(args: &Args) -> Result<(), String> {
         Some("compare") => Page::Compare,
         Some("swap") => Page::Swap,
         Some("mark") => Page::Mark,
-        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap or mark")),
+        Some("terrain") => Page::Terrain,
+        Some(p) => return Err(format!("--page {p}: use inspect, compare, swap, mark or terrain")),
         None if positional.is_some() && args.opt("--b").is_none() => Page::Inspect,
         None => Page::Compare,
     };
@@ -286,7 +291,8 @@ pub fn run(args: &Args) -> Result<(), String> {
     if review_auto.is_some() && (page != Page::Compare || b_path.is_none()) {
         return Err("--review-export needs a Compare candidate passed with --b".into());
     }
-    let inspect_path = positional.unwrap_or_else(|| crate::project::get().stock.clone());
+    let (terrain_input, model_input) = if page == Page::Terrain { (positional, None) } else { (None, positional) };
+    let inspect_path = model_input.unwrap_or_else(|| crate::project::get().stock.clone());
     let (tx, rx) = channel();
     let (screenshot_tx, screenshot_rx) = channel();
     let capture = args.opt("--screenshot").map(PathBuf::from);
@@ -380,6 +386,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         want_part: args.opt("--part").map(str::to_owned),
         styled: false,
         mark: markpage::Mark::from_args(args)?,
+        terrain: terrainpage::TerrainPage::default(),
     };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1600.0, 940.0]).with_min_inner_size([1100.0, 640.0]).with_title("GAW — Game Asset Workshop"),
@@ -391,7 +398,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             let mut app = app;
-            app.start(&cc.egui_ctx, a_path, b_path);
+            app.start(&cc.egui_ctx, a_path, b_path, terrain_input);
             Ok(Box::new(app))
         }),
     )
@@ -469,7 +476,7 @@ mod playback_tests {
 }
 
 impl App {
-    fn start(&mut self, ctx: &egui::Context, a: PathBuf, b: Option<PathBuf>) {
+    fn start(&mut self, ctx: &egui::Context, a: PathBuf, b: Option<PathBuf>, terrain_input: Option<PathBuf>) {
         theme::install(ctx);
         self.styled = true;
         match self.page {
@@ -482,6 +489,11 @@ impl App {
             Page::Inspect | Page::Swap | Page::Mark => {
                 let p = self.inspect_path.clone();
                 self.load(ctx, Slot::Inspect, p);
+            }
+            Page::Terrain => {
+                if let Some(path) = terrain_input {
+                    self.terrain.open(ctx, path);
+                }
             }
         }
     }
@@ -682,8 +694,11 @@ impl App {
             self.help = !self.help;
         }
         if o {
-            let slot = if self.page == Page::Compare { Slot::B } else { Slot::Inspect };
-            self.browse(ctx, slot);
+            match self.page {
+                Page::Terrain => self.terrain.browse(ctx),
+                Page::Compare => self.browse(ctx, Slot::B),
+                _ => self.browse(ctx, Slot::Inspect),
+            }
         }
     }
 
@@ -710,36 +725,42 @@ impl App {
                 ui.label(RichText::new("Workshop").size(11.0).color(theme::FAINT));
             });
             ui.add_space(18.0);
-            let items: [(Option<Page>, &str, &str, &str); 5] = [
-                (Some(Page::Compare), "⚖", "Compare", "Original and candidate side by side, with what changed"),
-                (Some(Page::Inspect), "🔍", "Inspect", "One file: parts, textures, dead triangles"),
-                (Some(Page::Swap), "🔁", "Safe swap", "Put a painted texture into a copy of the file and check nothing else changed"),
-                (Some(Page::Mark), "✏", "Mark & fix", "Point at what is wrong and tell the AI, or make a rough edit yourself and save it as a new file"),
-                (None, "🎞", "Review reel", "Coming next: turntables and clips for sign-off"),
+            let items = [
+                (Page::Compare, "⚖", "Compare", "Original and candidate side by side, with what changed"),
+                (Page::Inspect, "🔍", "Inspect", "One file: parts, textures, dead triangles"),
+                (Page::Swap, "🔁", "Safe swap", "Put a painted texture into a copy of the file and check nothing else changed"),
+                (Page::Mark, "✏", "Mark & fix", "Point at what is wrong and tell the AI, or make a rough edit yourself and save it as a new file"),
+                (Page::Terrain, "▧", "Terrain", "Review a heightfield and its artifact overlay"),
             ];
             for (page, icon, label, tip) in items {
-                let sel = page == Some(self.page);
-                let enabled = page.is_some();
-                let fg = if sel { theme::GOLD } else if enabled { theme::TEXT } else { theme::FAINT };
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 62.0), if enabled { Sense::click() } else { Sense::hover() });
+                let sel = page == self.page;
+                let fg = if sel { theme::GOLD } else { theme::TEXT };
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 62.0), Sense::click());
                 let p = ui.painter();
                 if sel {
                     p.rect_filled(rect, CornerRadius::same(9), theme::CARD_HI);
                     p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(0.0, 14.0), Vec2::new(3.0, 34.0)), CornerRadius::same(2), theme::GOLD);
-                } else if resp.hovered() && enabled {
+                } else if resp.hovered() {
                     p.rect_filled(rect, CornerRadius::same(9), theme::CARD);
                 }
                 p.text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(20.0), fg);
                 p.text(rect.center() + Vec2::new(0.0, 15.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0), fg);
                 let resp = resp.on_hover_text(tip);
                 if resp.clicked() {
-                    if let Some(pg) = page {
-                        self.page = pg;
-                        self.selection = Selection::None;
-                        if pg != Page::Compare && self.inspect.is_none() && !self.is_loading(Slot::Inspect) {
-                            let p = self.inspect_path.clone();
-                            self.load(ctx, Slot::Inspect, p);
+                    self.page = page;
+                    self.selection = Selection::None;
+                    match page {
+                        Page::Compare if self.a.is_none() && !self.is_loading(Slot::A) => {
+                            let path = crate::project::get().stock.clone();
+                            self.load(ctx, Slot::A, path);
                         }
+                        Page::Inspect | Page::Swap | Page::Mark
+                            if self.inspect.is_none() && !self.is_loading(Slot::Inspect) =>
+                        {
+                            let path = self.inspect_path.clone();
+                            self.load(ctx, Slot::Inspect, path);
+                        }
+                        _ => {}
                     }
                 }
                 ui.add_space(4.0);
@@ -771,7 +792,9 @@ impl App {
                     ui.label(RichText::new(what.join(" · ")).color(theme::TEXT).size(12.5));
                     ui.separator();
                 }
-                if let Some(e) = &self.error {
+                if self.page == Page::Terrain {
+                    ui.label(RichText::new("Ctrl+O · Open heightfield").color(theme::WEAK).size(12.5));
+                } else if let Some(e) = &self.error {
                     ui.label(RichText::new(e).color(theme::RED).size(12.5));
                 } else {
                     ui.label(RichText::new(&self.hint).color(theme::WEAK).size(12.5));
@@ -782,7 +805,7 @@ impl App {
                     } else {
                         pill(ui, "Read-only: files are never changed", theme::GREEN);
                     }
-                    if let Some(e) = &self.parts_error {
+                    if let Some(e) = self.parts_error.as_ref().filter(|_| self.page != Page::Terrain) {
                         pill(ui, "Part names unavailable", theme::RED).on_hover_text(e.as_str());
                     }
                 });
@@ -826,7 +849,7 @@ impl App {
                     ("C  D", "Show changes, show dead triangles"),
                     ("T  U", "Inspect: Touch and Reuse"),
                     ("Drag on texture", "Inspect: see where paint in that box shows"),
-                    ("Ctrl+O", "Open a file as B (or in Inspect)"),
+                    ("Ctrl+O", "Open a heightfield in Terrain, a model elsewhere"),
                     ("F1", "This help"),
                 ] {
                     ui.label(RichText::new(k).monospace().color(theme::TEXT));
@@ -2505,9 +2528,15 @@ impl App {
                 return;
             }
         }
+        if self.page == Page::Terrain {
+            if let Some(error) = self.terrain.error() {
+                self.finish_screenshot(ctx, Err(error.to_owned()));
+                return;
+            }
+        }
         self.frames += 1;
         ctx.request_repaint();
-        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_export.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none()));
+        let busy = !self.loading.is_empty() || self.diff_running || self.swap_running || self.relayout_running || self.relayout_auto.is_some() || self.review_export.is_some() || (self.page == Page::Compare && self.a.is_some() && self.b.is_some() && self.diff.is_none()) || (self.page == Page::Mark && (self.mark.busy() || self.inspect.is_none())) || (self.page == Page::Terrain && self.terrain.busy());
         if busy {
             self.settled = 0;
         } else {
@@ -2544,6 +2573,9 @@ impl App {
             } else {
                 println!("selection {:?}", self.selection);
             }
+            if let Some(passed) = self.terrain.verdict().filter(|_| self.page == Page::Terrain) {
+                println!("terrain artifacts: {}", if passed { "passed" } else { "failed" });
+            }
             if self.page == Page::Compare {
                 if let Some(review) = &self.review {
                     let locks = match &review.locks { ReviewCheck::Missing(_) => "missing", ReviewCheck::Passed(_) => "passed", ReviewCheck::Failed(_) => "failed" };
@@ -2578,6 +2610,7 @@ impl eframe::App for App {
             Page::Inspect => self.inspect_page(ctx),
             Page::Swap => self.swap_page(ctx),
             Page::Mark => self.mark_page(ctx),
+            Page::Terrain => self.terrain.show(ctx),
         }
         self.help_window(ctx);
         self.screenshot_step(ctx);

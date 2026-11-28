@@ -1,5 +1,7 @@
 # Terrain: `gaw terrain`
 
+Open **Terrain** in the desktop window and select either file in a heightfield pair. The page shows a hillshade, an artifact overlay, and the results of the default terrain checks. To open a field directly, run `gaw view field.hf.json --page terrain`.
+
 `gaw terrain` works on heightfields: erode them, find the tells of procedural generation, cut sections, and draw plan views. It runs on one core and is deterministic. The same input and seed give the same bytes. It needs no paid tool. Flags and defaults are in `gaw help` (find `gaw terrain`); this page says when to use each command and in what order.
 
 The MCP server exposes all six terrain commands with project-relative input paths. [Terrain MCP usage](../../../docs/mcp.md#terrain)

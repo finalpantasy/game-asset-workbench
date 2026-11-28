@@ -54,7 +54,7 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 
   gaw [view] [file.glb] [--parts DIR] [--part NAME] [--screenshot out.png]
       Opens the window. With a file it opens Inspect, without one it opens Compare.
-      Window options: --page inspect|compare|swap|mark, --a FILE, --b FILE, --clip NAME, --time SEC,
+      Window options: --page inspect|compare|swap|mark|terrain, --a FILE, --b FILE, --clip NAME, --time SEC,
       Inspect and Compare can play and scrub rigid, skinned, and morph position animation.
       --size field|battle|close, --advanced, --changes, --dead, --tol N.
       Safe swap page: --page swap [--image NAME | --image-index INDEX] [--png painted.png]
@@ -64,6 +64,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       --review-export DIR runs FBX readback on the Compare candidate (B) and shows its result in Review candidate.
       Mark & fix page: --page mark [--mark-script FILE] runs scripted marks, strokes and saves
       (one command per line, see workbench/README.md) and --requests-dir DIR saves requests there.
+  gaw view [field.hf.json] --page terrain [--screenshot out.png]
+      Open the Terrain page to view a hillshade and artifact findings.
   gaw project [--json]
       Reports resolved project paths. All commands accept --project DIR (or GAW_PROJECT).
       Optional DIR/gaw-project.json: stock, parts, goldens, game_root; paths are relative to DIR.

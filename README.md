@@ -19,6 +19,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Inspect**: check one file. Click a part and see where it sits on the texture, how many triangles show the same pixels (so you know what a brush stroke will also paint), how dense the pixels are, and which parts mirror, stack or fold onto each other.
 - **Safe swap**: drop a painted PNG into a copy of a GLB. The tool proves that only that texture changed (every other byte block, the JSON and every mesh match) and never overwrites a file.
 - **Mark & fix**: mark what is wrong on the model or the texture, then either write a request an AI assistant can read (screenshot, masks, marked triangles by part) or make a rough edit yourself with shape and paint brushes and save it as a new file with the checks run for you.
+- **Terrain review** opens a heightfield and shows its hillshade, artifact overlay, and check results. [Terrain tools](skills/gaw/references/terrain.md).
 - **Sewing-pattern UV layout** (`pattern`): cuts a model into pieces by body part, flattens each piece, stands it upright, pairs left and right pieces side by side and packs them at one texel density. Built in, no Blender needed. Stock folds and stacked mirror copies come apart, so every surface gets its own pixels.
 - **Dense UV re-layout** (`relayout`): the older route. It runs a script in Blender 5.2 (headless) and copies the old paint across.
 - **Paint projection bake** (`bake`): project a painted picture onto the texture atlas from a chosen camera, with guide, ID and depth images and a leak check.
@@ -36,7 +37,11 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 | ![Inspect: one model next to its texture with part usage](docs/screenshots/inspect.png) | ![Mark & fix: a marked area on the model and the texture, with a note for the AI](docs/screenshots/mark-and-fix.png) |
 | *Inspect: the belt band selected, with Touch and Reuse on. Teal triangles share pixels with the band, and colored texture areas are mirrored, shared or folded.* | *Mark & fix: 66 triangles marked with the soft brush and a note typed. The Marked card counts them by part.* |
 
-All three screenshots are real captures of the window, taken with `gaw view ... --screenshot` on a hidden desktop. Nothing is a mockup.
+![Terrain: a hillshade with elevation and artifact-check results](docs/screenshots/terrain.png)
+
+*Terrain review on a generated island.*
+
+Screenshots were captured with `gaw view ... --screenshot` on a hidden desktop.
 
 ## Using it with an AI assistant
 
@@ -86,7 +91,7 @@ Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up,
 
 | Command | What it does |
 |---|---|
-| `view [file.glb]` | The window. With no file it opens Compare, with a file it opens Inspect. Options: `--page inspect\|compare\|swap\|mark`, `--a`, `--b`, `--clip`, `--time`, `--size field\|battle\|close`, `--part`, `--touch`, `--reuse`, `--region U0,V0,U1,V1`, `--texture`, `--changes`, `--dead`, `--tol N`, `--advanced`, `--screenshot out.png` |
+| `view [file.glb]` | The window. With no file it opens Compare, with a file it opens Inspect. Options: `--page inspect\|compare\|swap\|mark\|terrain`, `--a`, `--b`, `--clip`, `--time`, `--size field\|battle\|close`, `--part`, `--touch`, `--reuse`, `--region U0,V0,U1,V1`, `--texture`, `--changes`, `--dead`, `--tol N`, `--advanced`, `--screenshot out.png` |
 | `compare a.glb b.glb`, `compare-tree` | Compare textures, materials, meshes, rigs, weights, animation keys, and scene placement, for two files or two folders. Use `--fail-on` to gate selected changes. |
 | `inventory`, `contact-sheet` | Catalog GLBs and build labeled thumbnail sheets. |
 | `textures`, `clips` | List or extract embedded textures, inspect animation keys, and save a GLB with a selected clip. |

@@ -27,6 +27,8 @@ To use FFIX lookup, set `--ffix-library` when you start the server. Choose a tru
 
 ## Terrain
 
+In the desktop window, open **Terrain** to view the hillshade, check results, and artifact overlay for a heightfield. MCP clients can run those operations with the tools below.
+
 Start with `gaw_terrain_shade`. The terrain audit, `gaw_terrain_artifacts`, checks periodic patterns, straight runs, and overly even coastlines, then draws an overlay to show where it found them. A completed audit can return exit code 1 with `report.pass: false`. Invalid inputs return a tool error.
 
 Erosion returns new height and drainage fields. Pass a mask to `gaw_terrain_erode` to hold selected cells in place, then measure slope along the features that matter with `gaw_terrain_section`. For format conversion, `gaw_terrain_convert` reads and writes 16-bit height PNGs and heightfield pairs. Keep each `.hf.json` next to its `.f32` file. Synthetic fields come from `gaw_terrain_synth`.
