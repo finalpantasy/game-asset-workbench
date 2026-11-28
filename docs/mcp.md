@@ -29,6 +29,8 @@ To use FFIX lookup, set `--ffix-library` when you start the server. Choose a tru
 
 Use `gaw_character_references` with front and side PNGs and a landmark file saved from **References**. It returns width and depth by section, view offsets, and aligned PNGs that share one scale and origin. [Landmark format and Blender coordinates](../skills/gaw/references/character-references.md)
 
+Use `gaw_character_scene` with the exported `references` folder and a rigged `body` GLB. It reopens the saved Blender scene and returns the shared rig, editable collections, and width and depth differences. [Layer and binding options](../skills/gaw/references/character-references.md#assemble-a-blender-scene)
+
 ## Rigging and character export
 
 1. Run `gaw_weights` with a candidate `model`, a skinned `reference`, and a new `output` folder. Set `adopt_skeleton` for a bare mesh and look for `weighted.glb` and `weights.json` in the output.

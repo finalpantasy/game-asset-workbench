@@ -16,6 +16,7 @@ TOOLS = Path(__file__).parent
 SERVER = TOOLS / "gaw_mcp.py"
 FIXTURE = TOOLS / "prop_portability/make_fixture.py"
 NATIVE = os.environ.get("GAW_TEST_BIN")
+BLENDER = os.environ.get("GAW_TEST_BLENDER")
 
 
 def request(ident, method, **params):
@@ -109,7 +110,8 @@ class McpTest(unittest.TestCase):
             listed = {tool["name"] for tool in replies[2]["result"]["tools"]}
             self.assertTrue({"gaw_texture_mask_check", "gaw_face_fit_setup", "gaw_face_fit",
                              "gaw_audio_loop", "gaw_audio_rank", "gaw_audio_profile",
-                             "gaw_audio_restore_check", "gaw_weights", "gaw_deform_check", "gaw_fbx"} <= listed)
+                             "gaw_audio_restore_check", "gaw_weights", "gaw_deform_check", "gaw_fbx",
+                             "gaw_character_scene"} <= listed)
             for i in (3, 4, 5, 6):
                 self.assertTrue(replies[i]["result"]["isError"])
 
@@ -166,6 +168,78 @@ class McpTest(unittest.TestCase):
                 self.assertEqual(report[0] if action == "search" else report,
                                  {"action": action, "read_only": "1"})
 
+
+    @unittest.skipUnless(NATIVE and BLENDER, "Set GAW_TEST_BIN and GAW_TEST_BLENDER")
+    def test_character_scene_reopens_with_one_rig_and_editable_layers(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            crate = runpy.run_path(str(FIXTURE))["model_bytes"]()
+            rig = skinned_fixture(crate)
+            (root / "body.glb").write_bytes(rig)
+            (root / "face.glb").write_bytes(crate)
+            (root / "hair.glb").write_bytes(crate)
+            (root / "armor.glb").write_bytes(rig)
+            png(root / "front.png", 6, [180, 100, 40, 255] * 10000, 100, 100)
+            png(root / "side.png", 6, [40, 100, 180, 255] * 10000, 100, 100)
+            anchors = {"crown": [50, 10], "ground": [50, 90]}
+            points = [[25, 50], [75, 50]]
+            (root / "marks.json").write_text(json.dumps({
+                "height": 1.8, "tolerance_percent": 2, "front": anchors, "side": anchors,
+                "sections": [{"name": "Waist", "front": points, "side": points}],
+            }), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_character_references", front="front.png", side="side.png",
+                     landmarks="marks.json", output="refs"),
+                call(2, "gaw_character_scene", references="refs", body="body.glb", face="face.glb",
+                     face_bone="bone000", hair="hair.glb", hair_bone="bone000", armor="armor.glb", output="scene"),
+                call(3, "gaw_character_scene", references="refs", body="body.glb", hair="hair.glb",
+                     hair_bone="absent", output="invalid"),
+            ], NATIVE, launch=("--blender", BLENDER), timeout=180)
+            self.assertFalse(replies[2]["result"].get("isError"), replies[2])
+            result = replies[2]["result"]["structuredContent"]
+            self.assertEqual(set(result["artifacts"]), {"scene/character.blend", "scene/character-scene.json"})
+            report = result["report"]
+            self.assertTrue(report["readback"]["passed"])
+            self.assertEqual(report["readback"]["packed_views"], 2)
+            self.assertEqual(report["readback"]["armatures"], 1)
+            self.assertEqual(set(report["layers"]), {"Body", "Face", "Hair", "Armor"})
+            self.assertEqual(report["layers"]["Hair"]["binding"], "rigid")
+            self.assertEqual(report["layers"]["Armor"]["binding"], "weights")
+            self.assertAlmostEqual(report["body_fit"]["height"], 1.8)
+            self.assertAlmostEqual(report["sections"][0]["body_width"], 1.8, places=5)
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid/character.blend").exists())
+            self.assertEqual((root / "body.glb").read_bytes(), rig)
+            self.assertEqual((root / "hair.glb").read_bytes(), crate)
+            pose_test = """
+import bpy
+from mathutils import Vector
+
+rig, = (obj for obj in bpy.context.scene.objects if obj.type == 'ARMATURE')
+parts = [next(iter(bpy.data.collections[name].objects)) for name in ('Face', 'Hair', 'Armor')]
+body, = (obj for obj in bpy.data.collections['Body'].objects if obj.type == 'MESH')
+rig.animation_data_clear()
+rig.data.pose_position = 'POSE'
+def points():
+    bpy.context.view_layer.update()
+    graph = bpy.context.evaluated_depsgraph_get()
+    return [obj.matrix_world @ obj.data.vertices[0].co
+            for obj in (source.evaluated_get(graph) for source in [body, *parts])]
+rest = points()
+rig.pose.bones['bone000'].location = Vector((0.15, 0.0, 0.0))
+delta = [b - a for a, b in zip(rest, points())]
+assert delta[0].length > 0.1
+assert all((value - delta[0]).length < 1e-5 for value in delta[1:]), delta
+print('All four layers follow the shared rig')
+"""
+            result = subprocess.run(
+                [BLENDER, "-b", "--factory-startup", "--disable-autoexec", str(root / "scene/character.blend"),
+                 "--python-exit-code", "1", "--python-expr", pose_test],
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+                creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS if os.name == "nt" else 0,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("All four layers follow the shared rig", result.stdout)
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_character_references_align_views_and_keep_disagreements(self):

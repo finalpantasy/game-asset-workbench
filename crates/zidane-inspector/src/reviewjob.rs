@@ -133,7 +133,7 @@ fn command(name: &str, input: &ReviewInput) -> Result<Command, String> {
     Ok(command)
 }
 
-fn run_command(mut command: Command) -> Result<(ExitStatus, String), String> {
+pub(crate) fn run_command(mut command: Command) -> Result<(ExitStatus, String), String> {
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     #[cfg(windows)]
     {
