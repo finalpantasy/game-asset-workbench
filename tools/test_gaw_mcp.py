@@ -504,11 +504,49 @@ class McpTest(unittest.TestCase):
                 self.assertTrue(replies[message["id"]]["result"]["isError"])
         return len(listed)
 
+    def test_vfx_particles_build_scene_and_runtime_from_editable_recipe(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            layer = {
+                "name": "staff", "start": 0, "duration": 1, "burst": 0, "rate": 2,
+                "track": [[0, 0, 0, 0], [0.5, 1, 0, 0], [1, 0, 0, 0]],
+                "inherit_motion": 1, "gravity": [0, -2, 0], "drag": 0,
+                "life": [1, 1], "color": ["#f0ffff", "#6158ff"], "size": 0.03,
+            }
+            recipe = {"schema_version": 1, "seed": 7, "duration": 2, "emitters": [layer]}
+            (root / "cast.json").write_text(json.dumps(recipe), encoding="utf-8")
+            bad = {**recipe, "emitters": [{**layer, "track": [[0, 0, 0, 0], [0, 1, 0, 0]]}]}
+            (root / "bad.json").write_text(json.dumps(bad), encoding="utf-8")
+            replies = self.exchange(root, [
+                call(1, "gaw_vfx_particles", recipe="cast.json", output="first", time=0.75),
+                call(2, "gaw_vfx_particles", recipe="cast.json", output="second", time=0.75),
+                call(3, "gaw_vfx_particles", recipe="bad.json", output="invalid"),
+                call(4, "gaw_vfx_particles", preset="aura", output="aura"),
+                call(5, "gaw_vfx_particles", preset="cast", time=0.82, emitter="impact-sparks", output="cast"),
+                call(6, "gaw_vfx_particles", preset="cast", time=0.82, emitter="missing", output="wrong-layer"),
+            ])
+            self.assertFalse(replies[1]["result"].get("isError"), replies[1]["result"])
+            report = replies[1]["result"]["structuredContent"]["report"]
+            self.assertEqual(report["particle_count"], 2)
+            self.assertEqual(report["peak_active"], 2)
+            self.assertEqual(report["sample"]["particles"][0]["position"], [1.5, -0.5625, 0.0])
+            self.assertEqual(report["sample"]["particles"][1]["position"], [1.5, -0.0625, 0.0])
+            for name in ("effect.json", "particles.json", "GawParticles.cs", "preview.html", "vfx-report.json"):
+                self.assertEqual((root / "first" / name).read_bytes(), (root / "second" / name).read_bytes())
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "invalid").exists())
+            self.assertGreater(replies[4]["result"]["structuredContent"]["report"]["particle_count"], 0)
+            sample = replies[5]["result"]["structuredContent"]["report"]["sample"]
+            self.assertGreater(sample["active_count"], sample["sampled_layer_count"])
+            self.assertEqual({p["emitter"] for p in sample["particles"]}, {"impact-sparks"})
+            self.assertTrue(replies[6]["result"]["isError"])
+            self.assertFalse((root / "wrong-layer").exists())
+
     def test_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 46)
+            self.assertEqual(self.check_tool_schema(root), 47)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

@@ -93,6 +93,11 @@ BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("te
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
 TOOLS = {
+    "gaw_vfx_particles": Tool("Author and build seeded particle layers from a preset or recipe, with an HTML preview and C# sampler.",
+                              "vfx", (), (
+        Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
+        Field("output", "new_dir", "--out-dir"), *options("number", "time"), *options("text", "emitter"),
+    ), report_file="vfx-report.json"),
     "gaw_scene_patch": Tool("Fit and color-match a masked PNG replacement, replay paint or clone touchups, and map residual purple drift.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
@@ -536,7 +541,7 @@ def call(name, arguments, config):
         backend = [executable(config.blender), "-b", "--disable-autoexec", "--python-exit-code", "1",
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]
     else:
-        script = "audio_review.py" if tool.backend == "audio" else "audio_remaster.py"
+        script = {"audio": "audio_review.py", "remaster": "audio_remaster.py", "vfx": "vfx_particles.py"}[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
         if name == "gaw_audio_loop":
             argv.extend(["--pymusiclooper", config.pymusiclooper])
@@ -545,7 +550,7 @@ def call(name, arguments, config):
                 if any(not path.resolve().is_relative_to(config.root) for path in Path(folder).iterdir()):
                     raise ValueError("An audio folder contains a path outside the project")
             argv.extend(["--fadtk", config.fadtk])
-    if tool.command[0] == "bake":
+    if tool.command[:1] == ("bake",):
         # The native bake parser expects the model before any flags.
         command = ["bake", argv[0], *tool.command[1:], *argv[1:]]
     else:

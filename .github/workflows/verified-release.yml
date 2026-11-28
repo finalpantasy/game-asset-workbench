@@ -47,6 +47,7 @@ jobs:
           native_helpers = (
               "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
               "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
+              "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
           )
           helpers = [Path("tools") / name for name in native_helpers]
           for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit"):
@@ -63,9 +64,10 @@ jobs:
                   z.write(src, arc)
               for path in [*docs, *helpers]:
                   z.write(path, path.as_posix())
-              for path in sorted(Path("skills/gaw").rglob("*")):
-                  if path.is_file() and "local" not in path.parts:
-                      z.write(path, path.as_posix())
+              for skill in ("gaw", "gaw-vfx"):
+                  for path in sorted((Path("skills") / skill).rglob("*")):
+                      if path.is_file() and "local" not in path.parts:
+                          z.write(path, path.as_posix())
           PY
           (cd out && sha256sum "$name" > SHA256SUMS.txt)
           echo "zip=out/$name" >> "$GITHUB_OUTPUT"
