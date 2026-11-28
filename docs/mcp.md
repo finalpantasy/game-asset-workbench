@@ -56,6 +56,8 @@ Use `gaw_scene_patch` to review a generated replacement against the original sce
 
 Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB within 0 to 64 input pixels. `purple_strength` reduces local purple drift from 0 to 1 and defaults to 0. The export includes a drift map, counts before and after correction, and checks for preserved source alpha and unmasked pixels. The report fields `before_feathered_pixels` and `after_feathered_pixels` count drift at partial mask weight or replacement alpha. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
 
+Pass an optional `strokes` path to a Paint and Clone recipe at the full scene size. The tool applies the strokes after the fit and color match, clips them to visible patch coverage, and exports `strokes.json` alongside the final drift map and touchup counts. Load the same recipe on the desktop with **Paint or clone touchups → Open stroke recipe**.
+
 ## Rigging and character export
 
 Call `gaw_sculpt` with a project-relative `model`, `recipe`, and new `output` folder. It returns the edited GLB, a replay recipe, and a report covering changed vertices, triangle facing, and preserved asset data. Add `review_clip` and optional `review_samples` to compare before and after edge strain across that animation. The same recipe opens in Mark & Fix. [Brush schema and desktop controls](../skills/gaw/references/mark-and-fix.md#shape-recipes)

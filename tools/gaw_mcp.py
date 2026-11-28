@@ -93,12 +93,12 @@ BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("te
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
 TOOLS = {
-    "gaw_scene_patch": Tool("Fit and defringe a masked PNG replacement, match chroma, and map or reduce local purple drift.",
+    "gaw_scene_patch": Tool("Fit and color-match a masked PNG replacement, replay paint or clone touchups, and map residual purple drift.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
         Field("output", "new_dir", "--out-dir"), *options("number", "strength", "purple-strength"),
         *options("text", "at", "fit", "source-sample", "patch-sample"),
-        *options("int", "defringe"),
+        *options("int", "defringe"), Field("strokes", "file", "--strokes", True),
     ), report_file="scene-patch.json"),
     "gaw_texture_mask_check": Tool("Check a painted PNG against its Mark & Fix mask.", "gaw",
                                    ("textures", "check", "--json"), (

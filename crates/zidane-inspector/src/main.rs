@@ -81,8 +81,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       --layer-scene FILE --layer-out NEW runs character-layer-check and shows its overlay.
   gaw view --page scene-patch [--patch-source SCENE.png --patch-image PATCH.png --mask MASK.png]
       Place and paint a mask for a replacement, or preview loaded inputs with --patch-preview.
-      --patch-out NEW exports the preview with the same placement and color options as scene-patch.
-      --patch-purple-map shows the drift overlay after preview.
+      --patch-out NEW exports with the same placement, color, and stroke options as scene-patch.
+      --patch-touchup opens Paint and Clone after preview. --patch-purple-map shows patch drift.
   gaw view --page texture-paint [--paint-source ATLAS.png --paint-mask MASK.png --paint-strokes RECIPE.json]
       Draw or replay masked paint and clone strokes. --paint-out NEW exports the atlas and recipe.
       --uv-mask-model MODEL.glb --image-index N --mesh-index N --uv-mask-out NEW opens UV coverage.
@@ -203,7 +203,7 @@ file.glb defaults to the stock export; --parts defaults to the UV kit's parts fo
 const VALUE_OPTS: &[&str] = &[
     "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--c", "--compare-layout", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--mesh-index", "--primitive-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
-    "--at", "--strength", "--fit", "--defringe", "--purple-strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
+    "--at", "--strength", "--fit", "--defringe", "--purple-strength", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out", "--strokes",
     "--paint-source", "--paint-mask", "--paint-strokes", "--paint-out",
     "--uv-mask-model", "--uv-mask-out",
     "--review-clip", "--review-samples",

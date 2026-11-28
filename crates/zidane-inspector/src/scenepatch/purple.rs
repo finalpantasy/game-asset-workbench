@@ -10,7 +10,7 @@ pub(super) fn excess([_, a, b]: [f64; 3], [_, source_a, source_b]: [f64; 3]) -> 
     (a >= 6.0 && b <= 0.5 * a && red >= 6.0 && blue >= 6.0).then_some([red, blue])
 }
 
-#[derive(Default, Serialize)]
+#[derive(Clone, Default, Serialize)]
 pub struct Drift {
     pub before_pixels: u64,
     pub after_pixels: u64,
@@ -29,7 +29,19 @@ impl Drift {
         [x, y]: [u32; 2],
         feathered: bool,
     ) -> Luma<u8> {
-        let before = excess(lab_pixel(before), source);
+        let before = excess(lab_pixel(before), source).is_some();
+        self.before_pixels += u64::from(before);
+        self.before_feathered_pixels += u64::from(feathered && before);
+        self.measure_after(source, after, [x, y], feathered)
+    }
+
+    pub(super) fn measure_after(
+        &mut self,
+        source: [f64; 3],
+        after: &Rgba<u16>,
+        [x, y]: [u32; 2],
+        feathered: bool,
+    ) -> Luma<u8> {
         let after = if let Some(after) = excess(lab_pixel(after), source) {
             self.after_pixels += 1;
             self.after_feathered_pixels += u64::from(feathered);
@@ -45,8 +57,6 @@ impl Drift {
         } else {
             0.0
         };
-        self.before_pixels += u64::from(before.is_some());
-        self.before_feathered_pixels += u64::from(feathered && before.is_some());
         Luma([(after * 255.0).round() as u8])
     }
 }

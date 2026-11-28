@@ -378,6 +378,43 @@ class McpTest(unittest.TestCase):
             self.assertEqual((corrected["before_feathered_pixels"], corrected["after_feathered_pixels"]), (2, 0))
             self.assertEqual(corrected["locally_corrected_pixels"], 4)
 
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_scene_patch_replays_touchups_inside_visible_coverage(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            gray = [75, 75, 75, 255]
+            source = gray * 18
+            source[24:28] = [20, 140, 60, 255]
+            png(root / "scene.png", 6, source, 6, 3)
+            fringe = [240, 10, 220, 255]
+            png(root / "patch.png", 6, fringe + [*fringe[:3], 128] + [*fringe[:3], 0] + fringe, 4, 1)
+            png(root / "mask.png", 0, [255, 255, 255, 0], 4, 1)
+            recipe = {"schema_version": 1, "size": [6, 3], "strokes": [
+                {"points": [[2.5, 1.5]], "radius": 0.5, "opacity": 1,
+                 "brush": {"mode": "clone", "offset": [-2, 0]}},
+                {"points": [[3.5, 1.5], [5.5, 1.5]], "radius": 0.5, "opacity": 1,
+                 "brush": {"mode": "paint", "color": [40, 100, 60]}},
+            ]}
+            (root / "strokes.json").write_text(json.dumps(recipe), encoding="utf-8")
+            (root / "wrong.json").write_text(json.dumps({**recipe, "size": [4, 1]}), encoding="utf-8")
+            job = dict(source="scene.png", patch="patch.png", mask="mask.png", at="2,1", strength=0)
+            replies = self.exchange(root, [
+                call(1, "gaw_scene_patch", output="before", **job),
+                call(2, "gaw_scene_patch", output="after", strokes="strokes.json", **job),
+                call(3, "gaw_scene_patch", output="wrong", strokes="wrong.json", **job),
+            ], NATIVE)
+            before = replies[1]["result"]["structuredContent"]["report"]
+            after = replies[2]["result"]["structuredContent"]
+            report = after["report"]
+            self.assertGreater(before["purple_drift"]["after_pixels"], report["purple_drift"]["after_pixels"])
+            self.assertEqual(report["touchup"], {"stroke_count": 2, "changed_pixels": 2})
+            self.assertEqual(report["protected_pixels"], 16)
+            self.assertEqual((report["alpha_changes"], report["changed_outside_mask"]), (0, 0))
+            self.assertIn("after/strokes.json", after["artifacts"])
+            self.assertEqual(json.loads((root / "after/strokes.json").read_text()), recipe)
+            self.assertTrue(replies[3]["result"]["isError"])
+            self.assertFalse((root / "wrong").exists())
+
     @unittest.skipUnless(NATIVE and BLENDER, "Set GAW_TEST_BIN and GAW_TEST_BLENDER")
     def test_character_layer_check_distinguishes_rest_and_animated_crossings(self):
         with TemporaryDirectory() as folder:
