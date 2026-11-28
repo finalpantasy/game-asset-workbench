@@ -1,0 +1,29 @@
+---
+name: gaw-vfx
+description: Author seeded spell particles, moving trails, auras, and impact bursts with Game Asset Workbench. Use for designing a new effect, tuning emitter physics, or exporting particle data for a custom renderer.
+---
+
+# Author particle effects with GAW
+
+Use the stock cast and approved revision at the battle camera before tuning an FFIX spell. Mark the release, hit, and end of the effect. Pick one visible change and keep the battle timing, targets, damage or healing, and sound cues as reference checks.
+
+1. Start with gaw_vfx_particles over MCP, or run the tool from the GAW bundle with Python 3.10 or later. Choose sparks for a moving caster, aura for a sustained layer, burst for an impact, or cast for a moving emitter and target burst.
+2. Open preview.html. Scrub to the moment you want to revise. Open a stock capture beside the preview and set the offset to line up the release. Solo an emitter using the layer checkboxes. Edit gravity, drag, shape, trail length, size, colors, or blend and download the revised recipe. Use a fixed seed while comparing two edits.
+3. Edit effect.json to change emission timing, rate, lifetime, or the emitter path. Build into a new output folder. Check the peak active count. Then play the effect at the intended camera distance and pause at the end to see whether any particles outlast the cue.
+4. Integrate GawParticles.cs or particles.json into your own renderer. On FFIX, put new visuals on the existing effect cues. Capture stock and candidate on the same target setup and compare them before promoting a revision.
+
+Example commands from the bundle:
+
+    python tools/vfx_particles.py --preset cast --out-dir thunder-study
+    python tools/vfx_particles.py --recipe effect-edited.json --time 0.82 --emitter impact-sparks --out-dir thunder-review
+
+## Recipe
+
+The root contains schema_version 1, seed, duration in seconds, and emitters. Each emitter gives name, duration, life as a minimum and maximum, size in world units, and color as two hex colors. Start, burst count, and particles per second are optional.
+
+- Use position for a fixed emitter or track keys of [relative time, X, Y, Z]. The first key is at zero and the last matches the emission duration. Position and velocity at birth come from the interpolated track.
+- Set inherit_motion to 0 for a static spray or toward 1 for particles that carry the caster's motion. Particles remain in world space after birth. A track reversal affects new births.
+- Use velocity for a directed launch, speed for a randomized radial speed range, and radius for initial spread. Gravity and drag act on each particle after birth.
+- Use spark for a streak or glow for a soft card, with add or alpha blending. Set trail in seconds for streaks. Layer dimmer glows under sharper particles and check that the action stays readable.
+
+The preview draws the particle recipe, including its gravity and drag. Engine rendering still needs your material and renderer. GawParticles.TrySample returns layer index, position, size, lifetime progress, and opacity from the same births. Layer colors and blending are in particles.json. The optional time report lets an MCP client check the same pose numerically.

@@ -58,6 +58,10 @@ Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in
 
 Pass an optional `strokes` path to a Paint and Clone recipe at the full scene size. The tool applies the strokes after the fit and color match, clips them to visible patch coverage, and exports `strokes.json` alongside the final drift map and touchup counts. Load the same recipe on the desktop with **Paint or clone touchups → Open stroke recipe**.
 
+## Particle Workshop
+
+Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, or `cast`) or a project-relative `recipe`, plus a new `output` directory. Optional `time` reports the first 32 active particle positions at that time in seconds. Set `emitter` to sample a named layer. The bundle contains the editable recipe, baked particle births, a browser editor, a C# sampler, and a report with total and peak active particles. [Authoring workflow and recipe fields](../skills/gaw-vfx/SKILL.md)
+
 ## Rigging and character export
 
 Call `gaw_sculpt` with a project-relative `model`, `recipe`, and new `output` folder. It returns the edited GLB, a replay recipe, and a report covering changed vertices, triangle facing, and preserved asset data. Add `review_clip` and optional `review_samples` to compare before and after edge strain across that animation. The same recipe opens in Mark & Fix. [Brush schema and desktop controls](../skills/gaw/references/mark-and-fix.md#shape-recipes)

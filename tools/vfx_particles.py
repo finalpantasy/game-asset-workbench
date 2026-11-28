@@ -1,0 +1,294 @@
+"""Author seeded particle layers and export a browser preview and C# sampler."""
+
+import argparse
+from bisect import bisect_left
+import json
+import math
+from pathlib import Path
+import random
+import re
+import sys
+
+
+ROOT = Path(__file__).resolve().parent
+MAX_PARTICLES = 4096
+MAX_RECIPE_BYTES = 256 * 1024
+DEFAULTS = {
+    "start": 0, "burst": 0, "rate": 0, "position": [0, 0, 0], "radius": 0,
+    "velocity": [0, 0, 0], "speed": [0, 0], "gravity": [0, 0, 0],
+    "drag": 0, "inherit_motion": 0, "style": "spark", "blend": "add", "trail": 0.037,
+}
+
+
+def scalar(value, low, high, name):
+    if type(value) not in (int, float) or not low <= value <= high:
+        raise ValueError(f"{name} must be a number from {low} to {high}")
+    return value
+
+
+def integer(value, low, high, name):
+    if type(value) is not int:
+        raise ValueError(f"{name} must be an integer")
+    return scalar(value, low, high, name)
+
+
+def values(obj, length, name):
+    if not isinstance(obj, list) or len(obj) != length:
+        raise ValueError(f"{name} must contain {length} values")
+    return obj
+
+
+def vector(obj, limit, name):
+    return [scalar(value, -limit, limit, name) for value in values(obj, 3, name)]
+
+
+def interval(obj, low, high, name):
+    low_value, high_value = values(obj, 2, name)
+    return [scalar(low_value, low, high, name), scalar(high_value, low_value, high, name)]
+
+
+def preset(name):
+    spark = dict(
+        name="staff-sparks", start=0, duration=0.86, rate=84,
+        track=[[0, -1.8, 0.1, 0], [0.30, -1, 1.35, 0], [0.53, 0.2, 1.1, 0],
+               [0.86, 0.5, 0.2, 0]],
+        radius=0.085, speed=[0.48, 2.3], velocity=[0, 0.5, 0], life=[0.24, 0.53],
+        gravity=[0, -3.8, 0], drag=1.8, inherit_motion=0.7,
+        color=["#d8faff", "#5c69ff"], size=0.025,
+    )
+    aura = dict(
+        name="rising-aura", start=0, duration=1.65, rate=43, radius=0.6, style="glow",
+        velocity=[0, 0.54, 0], speed=[0.08, 0.28], life=[0.55, 0.85],
+        gravity=[0, 0.12, 0], drag=1.25, color=["#a1fff0", "#177ead"], size=0.072,
+    )
+    flash = dict(
+        name="impact-glow", start=0.72, duration=0, burst=18, position=[1.6, 0.1, 0],
+        radius=0.14, speed=[0.3, 1.1], life=[0.12, 0.23], style="glow",
+        color=["#fff6ca", "#ff805e"], size=0.15,
+    )
+    impact = dict(
+        name="impact-sparks", start=0.72, duration=0, burst=55, position=[1.6, 0.1, 0],
+        velocity=[0, 1.2, 0], speed=[0.9, 3.0], life=[0.27, 0.63], drag=0.8,
+        gravity=[0, -5.1, 0], color=["#fff1be", "#b16cff"], size=0.036,
+    )
+    layers, end = {
+        "sparks": ([spark], 1.5), "aura": ([aura], 2.5),
+        "burst": ([{**flash, "start": 0}, {**impact, "start": 0}], 0.8),
+        "cast": ([spark, flash, impact], 1.5),
+    }[name]
+    return dict(schema_version=1, seed=4207, duration=end, emitters=layers)
+
+
+def validate_emitter(raw, effect_duration):
+    required = {"name", "duration", "life", "color", "size"}
+    if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - (
+        required | DEFAULTS.keys() | {"track"}
+    ):
+        raise ValueError("Each emitter needs name, duration, life, color, and size. Check unknown fields.")
+    layer = {**DEFAULTS, **raw}
+    name = layer["name"]
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
+        raise ValueError("Emitter names must be 1–48 letters, digits, dashes, or underscores")
+    start = scalar(layer["start"], 0, effect_duration, f"{name} start")
+    duration = scalar(layer["duration"], 0, effect_duration - start + 1e-9, f"{name} duration")
+    scalar(layer["rate"], 0, 1000, f"{name} rate")
+    integer(layer["burst"], 0, MAX_PARTICLES, f"{name} burst")
+    scalar(layer["drag"], 0, 30, f"{name} drag")
+    scalar(layer["inherit_motion"], 0, 2, f"{name} inherit_motion")
+    scalar(layer["radius"], 0, 100, f"{name} radius")
+    scalar(layer["size"], 0.001, 20, f"{name} size")
+    scalar(layer["trail"], 0, 0.5, f"{name} trail")
+    vector(layer["position"], 1000, f"{name} position")
+    vector(layer["velocity"], 1000, f"{name} velocity")
+    vector(layer["gravity"], 1000, f"{name} gravity")
+    interval(layer["speed"], 0, 1000, f"{name} speed")
+    interval(layer["life"], 0.01, 8, f"{name} life")
+    if layer["style"] not in ("spark", "glow") or layer["blend"] not in ("add", "alpha"):
+        raise ValueError(f"{name} style must be spark or glow and blend must be add or alpha")
+    colors = values(layer["color"], 2, f"{name} color")
+    if any(not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color) for color in colors):
+        raise ValueError(f"{name} colors must use #RRGGBB")
+    if "track" in layer:
+        track = layer["track"]
+        if "position" in raw or not isinstance(track, list) or not 2 <= len(track) <= 120:
+            raise ValueError(f"{name} needs 2–120 track keys, or a static position")
+        prior = -1
+        for key in track:
+            seconds, *point = values(key, 4, f"{name} track key")
+            scalar(seconds, 0, duration, f"{name} track time")
+            if seconds - prior < 0.001:
+                raise ValueError(f"{name} track times must increase by at least 0.001 seconds")
+            vector(point, 1000, f"{name} track position")
+            prior = seconds
+        if track[0][0] != 0 or track[-1][0] != duration:
+            raise ValueError(f"{name} track must start at zero and end at its emission duration")
+    return layer
+
+
+def track_sample(layer, when):
+    track = layer.get("track")
+    if track is None:
+        return layer["position"], [0, 0, 0]
+    index = max(1, bisect_left(track, when, key=lambda key: key[0]))
+    t0, *a = track[index - 1]
+    t1, *b = track[index]
+    velocity = [(end - start) / (t1 - t0) for start, end in zip(a, b)]
+    return [start + speed * (when - t0) for start, speed in zip(a, velocity)], velocity
+
+
+def direction(rng):
+    height = rng.uniform(-1, 1)
+    angle = rng.random() * math.tau
+    radius = math.sqrt(max(0, 1 - height * height))
+    return [radius * math.cos(angle), height, radius * math.sin(angle)]
+
+
+def compile_effect(recipe):
+    keys = {"schema_version", "seed", "duration", "emitters"}
+    if not isinstance(recipe, dict) or recipe.keys() != keys or type(recipe["schema_version"]) is not int or recipe["schema_version"] != 1:
+        raise ValueError("Use schema_version 1, seed, duration, and emitters")
+    rng = random.Random(integer(recipe["seed"], 0, 2**32 - 1, "seed"))
+    end = scalar(recipe["duration"], 0.01, 8, "effect duration")
+    layers = recipe["emitters"]
+    if not isinstance(layers, list) or not 1 <= len(layers) <= 12:
+        raise ValueError("An effect needs 1–12 emitters")
+    layers = [validate_emitter(layer, end) for layer in layers]
+    if len({layer["name"] for layer in layers}) != len(layers):
+        raise ValueError("Use a unique name for each emitter")
+    particles = []
+    for index, layer in enumerate(layers):
+        rate = layer["rate"]
+        count = math.ceil(layer["duration"] * rate)
+        if len(particles) + count + layer["burst"] > MAX_PARTICLES:
+            raise ValueError(f"Limit the effect to {MAX_PARTICLES} emitted particles")
+        moments = [0] * layer["burst"] + [i / rate for i in range(count) if i / rate < layer["duration"]]
+        for delta in moments:
+            origin, motion = track_sample(layer, delta)
+            radius = layer["radius"] * rng.random() ** (1 / 3)
+            speed = rng.uniform(*layer["speed"])
+            offset_direction = direction(rng)
+            velocity_direction = direction(rng)
+            life = rng.uniform(*layer["life"])
+            birth = layer["start"] + delta
+            if birth >= end:
+                raise ValueError(f"{layer['name']} emits at or after the effect ends")
+            life = min(life, end - birth)
+            particles.append({
+                "layer": index, "birth": birth, "life": life, "size": layer["size"],
+                "origin": [a + b * radius for a, b in zip(origin, offset_direction)],
+                "velocity": [a + b * layer["inherit_motion"] + c * speed
+                             for a, b, c in zip(layer["velocity"], motion, velocity_direction)],
+                "gravity": layer["gravity"], "drag": layer["drag"],
+            })
+    if not particles:
+        raise ValueError("Set an emission rate or a burst count")
+    style = [{key: layer[key] for key in ("name", "style", "blend", "color", "trail")} for layer in layers]
+    return dict(schema_version=1, duration=end, layers=style, particles=particles)
+
+
+def position_at(particle, age):
+    drag = particle["drag"]
+    power = drag * age
+    if power < 0.001:
+        travel = age * (1 - power / 2 + power * power / 6)
+        fall = age * age * (0.5 - power / 6 + power * power / 24)
+    else:
+        travel = (1 - math.exp(-power)) / drag
+        fall = (age - travel) / drag
+    return [origin + speed * travel + force * fall
+            for origin, speed, force in zip(particle["origin"], particle["velocity"], particle["gravity"])]
+
+
+def review(effect, time, emitter):
+    particles = effect["particles"]
+    duration = effect["duration"]
+    changes = sorted((stamp, delta) for particle in particles for stamp, delta in (
+        (particle["birth"], 1), (particle["birth"] + particle["life"], -1)
+    ))
+    count = peak = 0
+    for _, delta in changes:
+        count += delta
+        peak = max(peak, count)
+    low, high = [math.inf] * 3, [-math.inf] * 3
+    for particle in particles:
+        life = particle["life"]
+        for portion in (0, 0.25, 0.5, 0.75, 1):
+            for axis, coord in enumerate(position_at(particle, life * portion)):
+                low[axis] = min(low[axis], coord - particle["size"])
+                high[axis] = max(high[axis], coord + particle["size"])
+    report = {"duration": duration, "particle_count": len(particles), "peak_active": peak,
+              "sampled_bounds": [low, high]}
+    if emitter is not None and time is None:
+        raise ValueError("Set a sample time when selecting an emitter")
+    if time is not None:
+        scalar(time, 0, duration, "sample time")
+        names = [layer["name"] for layer in effect["layers"]]
+        if emitter is not None and emitter not in names:
+            raise ValueError(f"Select an emitter from: {', '.join(names)}")
+        active = [(i, p, time - p["birth"]) for i, p in enumerate(particles) if
+                  p["birth"] <= time < p["birth"] + p["life"]]
+        selected = [(i, p, age) for i, p, age in active if emitter in (None, names[p["layer"]])]
+        report["sample"] = {
+            "time": time, "emitter": emitter, "active_count": len(active), "sampled_layer_count": len(selected),
+            "particles": [{"index": i, "emitter": names[p["layer"]], "position": position_at(p, age)}
+                          for i, p, age in selected[:32]],
+        }
+    return report
+
+
+def runtime_source(effect):
+    rows = []
+    for p in effect["particles"]:
+        data = [p["layer"], p["birth"], p["life"], p["size"], p["drag"],
+                *p["origin"], *p["velocity"], *p["gravity"]]
+        rows.append('        "' + ",".join(map(str, data)) + '",')
+    template = (ROOT / "vfx_particles.cs").read_text(encoding="utf-8")
+    return template.replace("/* PARTICLE_ROWS */", "\n".join(rows))
+
+
+def write_bundle(recipe, output, time, emitter):
+    effect = compile_effect(recipe)
+    report = review(effect, time, emitter)
+    data = json.dumps({**effect, "bounds": report["sampled_bounds"], "recipe": recipe}, allow_nan=False)
+    html = (ROOT / "vfx_preview.html").read_text(encoding="utf-8")
+    html = html.replace("<!-- EFFECT_DATA -->", data.replace("<", "\\u003c"))
+    files = {
+        "effect.json": json.dumps(recipe, indent=2, allow_nan=False),
+        "particles.json": json.dumps(effect, indent=2, allow_nan=False),
+        "GawParticles.cs": runtime_source(effect),
+        "preview.html": html,
+        "vfx-report.json": json.dumps(report, indent=2, allow_nan=False),
+    }
+    output.mkdir()
+    for name, content in files.items():
+        with (output / name).open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(content + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--preset", choices=["sparks", "aura", "burst", "cast"])
+    source.add_argument("--recipe", type=Path)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--time", type=float, help="Report particle positions at a time in seconds")
+    parser.add_argument("--emitter", help="Limit position samples to a named emitter")
+    args = parser.parse_args()
+    try:
+        if args.recipe:
+            with args.recipe.open("rb") as stream:
+                data = stream.read(MAX_RECIPE_BYTES + 1)
+            if len(data) > MAX_RECIPE_BYTES:
+                raise ValueError("Effect recipe must be at most 256 KiB")
+            recipe = json.loads(data)
+        else:
+            recipe = preset(args.preset)
+        write_bundle(recipe, args.out_dir, args.time, args.emitter)
+    except (OSError, ValueError, RecursionError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
