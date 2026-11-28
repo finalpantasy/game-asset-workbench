@@ -25,7 +25,7 @@ pub struct SavedView {
 
 /// One file for the workbench, next to the requests folder.
 pub fn views_file() -> PathBuf {
-    PathBuf::from(requestcmd::REQUESTS_DIR).parent().map(|p| p.join("views").join("saved-views.json")).unwrap_or_else(|| PathBuf::from("saved-views.json"))
+    crate::project::get().views.clone()
 }
 
 pub fn view_to_json(v: &SavedView) -> Value {
@@ -57,6 +57,7 @@ pub fn load_views(path: &Path) -> Vec<SavedView> {
 }
 
 pub fn store_views(path: &Path, views: &[SavedView]) -> Result<(), String> {
+    crate::project::get().ensure_not_game(path)?;
     if let Some(p) = path.parent() {
         std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
     }
@@ -120,15 +121,53 @@ pub fn views_cmd(args: &Args) -> Result<(), String> {
 
 /// `requests locks NAME FILE.glb`: did FILE.glb move any place the request locked?
 pub fn locks_check(req: &Value, glb: &Path) -> Result<(), String> {
-    let list = req["locked"]["places"].as_array().ok_or("this request has no locked places")?;
-    let tol = req["locked"]["tolerance"].as_f64().unwrap_or(1e-4) as f32;
+    let (list, tol) = lock_inputs(req)?;
     let model = Model::open(glb)?;
+    let bad = moved_locks(list, tol, &model);
+    if bad.is_empty() {
+        println!("Locks held: all {} locked places in {} stayed put (tolerance {tol:.6})", list.len(), glb.display());
+        return Ok(());
+    }
+    println!("Locks moved: {} of {} locked places in {} moved (tolerance {tol:.6})", bad.len(), list.len(), glb.display());
+    for (_, detail) in bad.iter().take(20) {
+        println!("  {detail}");
+    }
+    Err(format!("{} locked places moved", bad.len()))
+}
+
+pub(crate) fn lock_count(req: &Value, model: &Model) -> Result<usize, String> {
+    let (list, tol) = lock_inputs(req)?;
+    let bad = moved_locks(list, tol, model);
+    if let Some((_, detail)) = bad.first() {
+        return Err(format!("{} of {} locked places moved: {detail}", bad.len(), list.len()));
+    }
+    Ok(list.len())
+}
+
+fn lock_inputs(req: &Value) -> Result<(&[Value], f32), String> {
+    let list = req["locked"]["places"].as_array().filter(|p| !p.is_empty()).ok_or("this request has no nonempty locked places")?;
+    let tolerance = match req["locked"].get("tolerance") {
+        None => 1e-4,
+        Some(value) => value.as_f64().filter(|v| v.is_finite() && *v >= 0.0 && *v <= f32::MAX as f64)
+            .ok_or("invalid lock tolerance: expected a finite nonnegative number")?,
+    };
+    for (i, place) in list.iter().enumerate() {
+        let position = place["position"].as_array().ok_or_else(|| format!("locked place {i}: missing position"))?;
+        if position.len() != 3 || position.iter().any(|v| !v.as_f64().is_some_and(|n| n.is_finite() && n.abs() <= f32::MAX as f64)) {
+            return Err(format!("locked place {i}: position must contain three finite coordinates"));
+        }
+        let vertices = place["vertices"].as_array().filter(|v| !v.is_empty()).ok_or_else(|| format!("locked place {i}: no vertices"))?;
+        if vertices.iter().any(|v| v["mesh"].as_u64().is_none() || v["vertex"].as_u64().is_none()) {
+            return Err(format!("locked place {i}: mesh and vertex must be nonnegative integers"));
+        }
+    }
+    Ok((list, tolerance as f32))
+}
+
+fn moved_locks(list: &[Value], tol: f32, model: &Model) -> Vec<(f32, String)> {
     let mut bad: Vec<(f32, String)> = vec![];
     for p in list {
         let want = p["position"].as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect::<Vec<_>>()).unwrap_or_default();
-        if want.len() != 3 {
-            continue;
-        }
         let want = [want[0], want[1], want[2]];
         let mut worst = 0.0f32;
         let mut missing = false;
@@ -146,13 +185,5 @@ pub fn locks_check(req: &Value, glb: &Path) -> Result<(), String> {
         }
     }
     bad.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    if bad.is_empty() {
-        println!("Locks held: all {} locked places in {} stayed put (tolerance {tol:.6})", list.len(), glb.display());
-        return Ok(());
-    }
-    println!("Locks moved: {} of {} locked places in {} moved (tolerance {tol:.6})", bad.len(), list.len(), glb.display());
-    for (_, t) in bad.iter().take(20) {
-        println!("  {t}");
-    }
-    Err(format!("{} locked places moved", bad.len()))
+    bad
 }

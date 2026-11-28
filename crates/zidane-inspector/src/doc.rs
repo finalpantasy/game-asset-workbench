@@ -5,12 +5,18 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use wb_core::analysis::{self, Parts};
 use wb_core::diff::{self, ModelDiff};
+use wb_core::{
+    preview::{self as geometry, PosedPrimitive, SceneClip, ScenePreview},
+    render::{self, Camera},
+};
 use wb_core::{image_textures, uv, Model, Texture};
 
 pub struct Doc {
     pub path: PathBuf,
     pub label: String,
     pub model: Model,
+    playback: Option<ScenePlayback>,
+    bounds: ([f32; 3], [f32; 3]),
     /// Decoded textures, one per image in the file.
     pub textures: Vec<Option<Texture>>,
     /// Texture previews for the panel (at most 2048 px), one per image.
@@ -23,6 +29,11 @@ pub struct Doc {
     /// Per image: texels that show on two surfaces, colored by kind (at `uv::OVERLAP_SIZE`).
     pub overlap_previews: Vec<Option<ColorImage>>,
     pub load_ms: u128,
+}
+
+struct ScenePlayback {
+    scene: ScenePreview,
+    clips: Vec<Result<SceneClip, String>>,
 }
 
 pub const REUSE_COLORS: [[u8; 4]; 3] = [[80, 150, 255, 150], [255, 165, 60, 190], [235, 70, 70, 210]];
@@ -61,8 +72,47 @@ impl Doc {
     pub fn tex_size(&self) -> Option<[usize; 2]> {
         self.textures.iter().flatten().map(|t| [t.w, t.h]).max()
     }
+    pub fn playable_clips(&self) -> impl Iterator<Item = &str> {
+        self.model.clips.iter().enumerate().filter(|(i, _)| self.supports_clip(*i)).map(|(_, name)| name.as_str())
+    }
+
+    fn supports_clip(&self, index: usize) -> bool {
+        self.playback.as_ref().map_or_else(|| self.model.rig.is_some(), |playback| playback.clips[index].is_ok())
+    }
+
     pub fn clip_index(&self, name: &str) -> Option<usize> {
-        self.model.clips.iter().position(|c| c == name)
+        self.model.clips.iter().enumerate().find_map(|(i, clip)| {
+            (clip == name && self.supports_clip(i)).then_some(i)
+        })
+    }
+
+    pub fn clip_issue(&self, name: &str) -> Option<&str> {
+        let index = self.model.clips.iter().position(|clip| clip == name)?;
+        if let Some(playback) = &self.playback {
+            return playback.clips[index].as_ref().err().map(String::as_str);
+        }
+        self.model.rig.is_none().then_some("no mesh attached to a node")
+    }
+
+    pub fn clip_duration(&self, index: usize) -> f32 {
+        if let Some(playback) = &self.playback {
+            playback.clips[index].as_ref().map_or(0.0, SceneClip::duration)
+        } else {
+            self.model.clip_duration(index)
+        }
+    }
+
+    pub fn camera(&self, aspect: f32, ortho: bool) -> Camera {
+        Camera::fit_bounds(self.bounds.0, self.bounds.1, aspect, 0.8, ortho)
+    }
+
+    pub fn pose(&self, clip: Option<usize>, time: f32) -> Result<Vec<PosedPrimitive>, String> {
+        if let Some(playback) = &self.playback {
+            let clip = clip.and_then(|i| playback.clips[i].as_ref().ok());
+            playback.scene.pose(&self.model, clip, time)
+        } else {
+            Ok(geometry::model_pose(&self.model, clip, time))
+        }
     }
 }
 
@@ -81,6 +131,15 @@ pub fn load(path: &Path, label: &str, parts: Option<&Parts>) -> Result<Doc, Stri
 }
 
 fn from_model(model: Model, path: &Path, label: &str, parts: Option<&Parts>, t0: std::time::Instant) -> Result<Doc, String> {
+    let scene = ScenePreview::from_model(&model)?;
+    let bounds = match &scene {
+        Some(scene) => scene.rest_bounds(&model)?,
+        None => render::bounds(&model),
+    };
+    let playback = scene.map(|scene| {
+        let clips = (0..model.clips.len()).map(|i| scene.read_clip(&model, i)).collect();
+        ScenePlayback { scene, clips }
+    });
     let textures = image_textures(&model);
     let previews = textures.iter().map(|t| t.as_ref().map(preview)).collect();
     let tri_parts = (0..model.meshes.len())
@@ -107,7 +166,7 @@ fn from_model(model: Model, path: &Path, label: &str, parts: Option<&Parts>, t0:
     let sizes: Vec<usize> = model.meshes.iter().map(|m| m.image.and_then(|i| textures[i].as_ref()).map(|t: &Texture| t.w.max(t.h)).unwrap_or(512)).collect();
     let facts = uv::Facts::build(&model, parts, &sizes);
     let overlap_previews = (0..model.images.len()).map(|i| overlap_preview(&model, &facts, i)).collect();
-    Ok(Doc { path: path.to_path_buf(), label: label.to_owned(), model, textures, previews, tri_parts, dead, dead_regions: regions, uv: facts, overlap_previews, load_ms: t0.elapsed().as_millis() })
+    Ok(Doc { path: path.to_path_buf(), label: label.to_owned(), model, playback, bounds, textures, previews, tri_parts, dead, dead_regions: regions, uv: facts, overlap_previews, load_ms: t0.elapsed().as_millis() })
 }
 
 /// A comparison of two docs, with everything the window draws from it.
@@ -179,19 +238,19 @@ pub struct SwapResult {
     pub overlay: Option<ColorImage>,
 }
 
-pub fn spawn_swap(tx: Sender<Msg>, ctx: egui::Context, base: Arc<Doc>, image: String, png: PathBuf, parts: Option<Arc<Parts>>) {
+pub fn spawn_swap(tx: Sender<Msg>, ctx: egui::Context, base: Arc<Doc>, image: usize, png: PathBuf, parts: Option<Arc<Parts>>) {
     std::thread::spawn(move || {
+        let key = (Arc::as_ptr(&base) as usize, image, png.clone());
         let t0 = std::time::Instant::now();
         let r = (|| -> Result<Arc<SwapResult>, String> {
             let bytes = std::fs::read(&png).map_err(|e| format!("{}: {e}", png.display()))?;
-            let (outcome, model) = crate::swapjob::run(&base.model, &image, &bytes, parts.as_deref())?;
+            let (outcome, model) = crate::swapjob::run(&base.model, image, &bytes, parts.as_deref())?;
             let label = format!("{} + {}", base.label, png.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
             let doc = Arc::new(from_model(model, &base.path, &label, parts.as_deref(), t0)?);
-            let ii = doc.model.images.iter().position(|i| i.name == outcome.image).unwrap_or(0);
-            let overlay = outcome.tex.as_ref().zip(doc.textures[ii].as_ref()).and_then(|(td, t)| change_overlay(td, t));
-            Ok(Arc::new(SwapResult { base, png: png.clone(), outcome, doc, image: ii, overlay }))
+            let overlay = outcome.tex.as_ref().zip(doc.textures[image].as_ref()).and_then(|(td, t)| change_overlay(td, t));
+            Ok(Arc::new(SwapResult { base, png: png.clone(), outcome, doc, image, overlay }))
         })();
-        let _ = tx.send(Msg::Swapped(png, r));
+        let _ = tx.send(Msg::Swapped(key, r));
         ctx.request_repaint();
     });
 }
@@ -205,8 +264,8 @@ pub fn compare(a: Arc<Doc>, b: Arc<Doc>, parts: Option<&Parts>, tol: u8) -> Diff
         .textures
         .iter()
         .map(|td| {
-            let base = b.model.images.iter().position(|i| i.name.trim_end_matches(".png") == td.name).and_then(|i| b.textures[i].as_ref())
-                .or_else(|| a.model.images.iter().position(|i| i.name.trim_end_matches(".png") == td.name).and_then(|i| a.textures[i].as_ref()))?;
+            let base = td.b_index.and_then(|i| b.textures[i].as_ref())
+                .or_else(|| td.a_index.and_then(|i| a.textures[i].as_ref()))?;
             change_overlay(td, base)
         })
         .collect();
@@ -234,7 +293,7 @@ pub enum Slot {
 pub enum Msg {
     Loaded(Slot, PathBuf, Result<Arc<Doc>, String>),
     Compared(Arc<DiffView>),
-    Swapped(PathBuf, Result<Arc<SwapResult>, String>),
+    Swapped((usize, usize, PathBuf), Result<Arc<SwapResult>, String>),
     RelayoutProgress(String),
     Relayouted(Result<Arc<RelayoutResult>, String>),
 }
@@ -311,22 +370,8 @@ pub struct Known {
 }
 
 pub fn known_files() -> Vec<Known> {
-    let root = PathBuf::from(r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding");
-    let x = |p: &str| root.join(p);
-    [
-        ("Stock Zidane", "The game's own model and 512 textures", x(r"exports\Zidane-idle.glb")),
-        ("Fabric v26 C", "Chosen fabric weave, 4K textures", x(r"experiments\stock-zidane-hd-v1\fabric-v26\c\Zidane-v26-c.glb")),
-        ("Finish v29", "Garment finish baseline, 4K", x(r"experiments\stock-zidane-hd-v1\finish-v29\Zidane-v29-garment-finish.glb")),
-        ("Finish v29b", "v29 with the waist linen; later passes build on this", x(r"experiments\stock-zidane-hd-v1\finish-v29\Zidane-v29b-garment-finish.glb")),
-        ("Gloves v5 (accepted)", "Accepted glove paint with the thumb UV repair", x(r"experiments\stock-zidane-hd-v1\models-v5\Zidane-gloves-thumb-uv-repair.glb")),
-        ("Gloves v5, paint only", "Same glove paint on the stock UVs", x(r"experiments\stock-zidane-hd-v1\models-v5\Zidane-texture-only.glb")),
-        ("Belt v53d", "Belt repaint with the native mask", x(r"experiments\stock-zidane-hd-v1\belt-v53-native-mask\d\Zidane-v53d-native-belt.glb")),
-        ("Hair v6j", "Hair seam cleanup; splits the head into 3 pieces", x(r"experiments\zidane-hair-reference-v6\models\Zidane-hair-seam-cleanup-v6j.glb")),
-    ]
-    .into_iter()
-    .filter(|k| k.2.exists())
-    .map(|(label, about, path)| Known { label, about, path })
-    .collect()
+    let path = crate::project::get().stock.clone();
+    if path.is_file() { vec![Known { label: "Project stock", about: "The project reference model", path }] } else { vec![] }
 }
 
 pub fn label_for(path: &Path, known: &[Known]) -> String {

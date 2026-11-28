@@ -1,23 +1,16 @@
-//! Compare checks: skinning and the diff, on files that exist on this PC (skipped otherwise).
-use std::path::Path;
+//! Private FFIX compare and skinning regressions.
+mod support;
+use support::fixture;
 use wb_core::{diff, image_textures, Model};
 
-const STOCK: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\exports\Zidane-idle.glb";
-const HD: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\experiments\stock-zidane-hd-v1\models-v5";
-const V29B: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\experiments\stock-zidane-hd-v1\finish-v29\Zidane-v29b-garment-finish.glb";
-const PARTS: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\experiments\zidane-uv-kit-claude-v1\parts";
-
-fn open(p: &str) -> Option<Model> {
-    if !Path::new(p).exists() {
-        eprintln!("{p} not found, skipping");
-        return None;
-    }
-    Some(Model::open(Path::new(p)).unwrap())
+fn open(key: &str) -> Model {
+    Model::open(&fixture(key)).unwrap()
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn rest_pose_skinning_keeps_positions() {
-    let Some(m) = open(STOCK) else { return };
+    let m = open("zidane_stock");
     let posed = m.posed(None, 0.0);
     let mut worst = 0f32;
     for (mesh, p) in m.meshes.iter().zip(&posed) {
@@ -33,8 +26,9 @@ fn rest_pose_skinning_keeps_positions() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn clips_move_the_model() {
-    let Some(m) = open(STOCK) else { return };
+    let m = open("zidane_stock");
     let walk = m.clips.iter().position(|c| c == "walk").expect("walk clip");
     let d = m.clip_duration(walk);
     assert!(d > 0.0);
@@ -45,9 +39,10 @@ fn clips_move_the_model() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn stock_against_itself_is_unchanged() {
-    let Some(m) = open(STOCK) else { return };
-    let n = open(STOCK).unwrap();
+    let m = open("zidane_stock");
+    let n = open("zidane_stock");
     let (mt, nt) = (image_textures(&m), image_textures(&n));
     let d = diff::diff(&m, &mt, &n, &nt, None, 0);
     assert!(d.identical_files);
@@ -57,8 +52,9 @@ fn stock_against_itself_is_unchanged() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn glove_uv_repair_changes_only_uvs() {
-    let (Some(paint), Some(repair)) = (open(&format!(r"{HD}\Zidane-texture-only.glb")), open(&format!(r"{HD}\Zidane-gloves-thumb-uv-repair.glb"))) else { return };
+    let (paint, repair) = (open("zidane_texture_only"), open("zidane_glove_repair"));
     let (pt, rt) = (image_textures(&paint), image_textures(&repair));
     let d = diff::diff(&paint, &pt, &repair, &rt, None, 0);
     assert_eq!(d.changed_pixels(), 0, "the two glove files share their textures");
@@ -73,7 +69,7 @@ fn glove_uv_repair_changes_only_uvs() {
 
 /// Kit part names left untouched on the body texture (98_1) between two files.
 fn untouched_on_body(a: &Model, b: &Model) -> Vec<String> {
-    let parts = wb_core::analysis::Parts::load(Path::new(PARTS)).unwrap();
+    let parts = wb_core::analysis::Parts::load(&fixture("zidane_parts")).unwrap();
     let d = diff::diff(a, &image_textures(a), b, &image_textures(b), Some(&parts), 0);
     let side = |m: &Model| (diff::changed_triangles(m, &d), (0..m.meshes.len()).map(|i| parts.triangle_parts(m, i)).collect::<Vec<_>>());
     let ((ca, pa), (cb, pb)) = (side(a), side(b));
@@ -83,11 +79,9 @@ fn untouched_on_body(a: &Model, b: &Model) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn untouched_parts_follow_pixels_and_uvs() {
-    let (Some(g5), Some(v29b)) = (open(&format!(r"{HD}\Zidane-gloves-thumb-uv-repair.glb")), open(V29B)) else { return };
-    if !Path::new(PARTS).exists() {
-        return;
-    }
+    let (g5, v29b) = (open("zidane_glove_repair"), open("zidane_garment_finish"));
     // v29b was painted on top of the accepted gloves: the gloves are untouched, the pants are not.
     let u = untouched_on_body(&g5, &v29b);
     assert!(u.iter().any(|p| p == "gloves"), "untouched: {u:?}");

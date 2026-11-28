@@ -16,9 +16,6 @@ use wb_core::geom::V3;
 use wb_core::render::{self, Camera, Filter};
 use wb_core::Texture;
 
-pub const REQUESTS_DIR: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding\workbench\requests";
-pub const MODDING: &str = r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding";
-
 pub const REQUESTS_USAGE: &str = "  gaw requests [list] [--dir DIR] [--json]
       Lists the saved workbench requests (newest first): kind, note, what was marked.
   gaw requests show NAME|latest|PATH [--json]
@@ -279,6 +276,7 @@ pub fn posed_groups(r: &ReqInput, pose: &[Vec<V3>]) -> Vec<V3> {
 }
 
 pub fn save(r: ReqInput) -> Result<Saved, String> {
+    crate::project::get().ensure_not_game(&r.root)?;
     let (stamp, when) = local_stamp();
     let model = &r.doc.model;
     std::fs::create_dir_all(&r.root).map_err(|e| format!("{}: {e}", r.root.display()))?;
@@ -631,15 +629,7 @@ pub fn edited_glb(doc: &Doc, topo: &Topo, gpos: &[V3], textures: &[Option<Textur
 
 /// Refuses paths outside the Modding folder and existing files.
 pub fn check_new_file(p: &Path) -> Result<(), String> {
-    if p.exists() {
-        return Err(format!("{} already exists; Save as always writes a new file", p.display()));
-    }
-    let full = p.parent().and_then(|d| d.canonicalize().ok()).map(|d| d.join(p.file_name().unwrap_or_default())).unwrap_or_else(|| p.to_path_buf());
-    let s = full.to_string_lossy().to_ascii_lowercase().replace("\\\\?\\", "");
-    if !s.starts_with(&MODDING.to_ascii_lowercase()) {
-        return Err(format!("{} is outside the Modding folder; the installed game stays stock", p.display()));
-    }
-    Ok(())
+    crate::project::get().check_new_glb(p, true).map(|_| ())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -656,11 +646,18 @@ pub struct CheckLine {
 pub struct CheckResult {
     pub file: PathBuf,
     pub lines: Vec<CheckLine>,
+    pub skipped: Vec<String>,
 }
 
 impl CheckResult {
+    pub fn status(&self) -> &'static str {
+        if self.lines.iter().any(|l| !l.ok) { "FAILED" }
+        else if !self.skipped.is_empty() { "INCOMPLETE" }
+        else { "PASSED" }
+    }
+
     pub fn passed(&self) -> bool {
-        self.lines.iter().all(|l| l.ok)
+        self.status() == "PASSED"
     }
 }
 
@@ -702,6 +699,7 @@ fn loose_count(j: &Value) -> usize {
 /// edited parts excluded (collateral change only).
 pub fn run_checks(source: &Path, file: &Path, edited_parts: &[String], progress: &dyn Fn(String)) -> CheckResult {
     let mut lines = Vec::new();
+    let mut skipped = Vec::new();
     let mut push = |ok: bool, text: String| lines.push(CheckLine { ok, text });
     progress("Checking the file".into());
     match (wb_core::Model::open(source), wb_core::Model::open(file)) {
@@ -733,8 +731,7 @@ pub fn run_checks(source: &Path, file: &Path, edited_parts: &[String], progress:
         }
         (Err(e), _) | (_, Err(e)) => lines.push(CheckLine { ok: false, text: format!("shells did not run: {e}") }),
     }
-    let goldens = Path::new(MODDING).join(r"experiments\goldens\zidane");
-    if goldens.join("manifest.json").is_file() {
+    if let Some(goldens) = crate::project::get().goldens.as_ref().filter(|p| p.join("manifest.json").is_file()) {
         progress("Judging against the goldens (a minute or two)".into());
         let mut a = vec!["judge".into(), "--golden-dir".into(), goldens.display().to_string(), file.display().to_string(), "--json".into()];
         if !edited_parts.is_empty() {
@@ -747,26 +744,30 @@ pub fn run_checks(source: &Path, file: &Path, edited_parts: &[String], progress:
                 let score = j["score"].as_f64().unwrap_or(0.0);
                 let what = if edited_parts.is_empty() { "whole model".to_owned() } else { format!("outside {}", edited_parts.join(", ")) };
                 let col = j["collateral"]["region"].as_str().map(|r| format!(", worst {r}")).unwrap_or_default();
-                lines.push(CheckLine { ok: v != "FAIL", text: format!("Judge vs stock goldens ({what}): {v} {score:.3}{col}") });
+                if v == "WARN" { skipped.push("Visual golden comparison needs manual review".into()); }
+                lines.push(CheckLine { ok: matches!(v.as_str(), "PASS" | "WARN"), text: format!("Judge vs stock goldens ({what}): {v} {score:.3}{col}") });
             }
             Err(e) => lines.push(CheckLine { ok: false, text: format!("judge did not run: {e}") }),
         }
     }
-    CheckResult { file: file.to_path_buf(), lines }
+    else {
+        skipped.push("Visual golden comparison not run: configure project goldens with a manifest.json".into());
+    }
+    CheckResult { file: file.to_path_buf(), lines, skipped }
 }
 
 // ---------------------------------------------------------------------------------------------
 // The `requests` command
 // ---------------------------------------------------------------------------------------------
 
-fn list_dirs(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn list_dirs(root: &Path) -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(root).map(|r| r.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.join("request.json").is_file()).collect()).unwrap_or_default();
     v.sort();
     v.reverse();
     v
 }
 
-fn read_req(dir: &Path) -> Result<Value, String> {
+pub(crate) fn read_req(dir: &Path) -> Result<Value, String> {
     serde_json::from_slice(&std::fs::read(dir.join("request.json")).map_err(|e| format!("{}: {e}", dir.display()))?).map_err(|e| format!("request.json: {e}"))
 }
 
@@ -787,7 +788,7 @@ fn tidy_numbers(v: &mut Value) {
 }
 
 pub fn requests_cmd(args: &Args) -> Result<(), String> {
-    let root = PathBuf::from(args.opt("--dir").unwrap_or(REQUESTS_DIR));
+    let root = args.opt("--dir").map(PathBuf::from).unwrap_or_else(|| crate::project::get().requests.clone());
     let pos: Vec<String> = args.positionals().iter().map(|p| p.display().to_string()).collect();
     let sub = pos.first().map(String::as_str).unwrap_or("list");
     match sub {
@@ -923,4 +924,20 @@ fn print_request(dir: &Path, j: &Value) {
         println!("    {}", dir.join(f.as_str().unwrap_or("")).display());
     }
     println!("    {}", dir.join("request.json").display());
+}
+
+#[cfg(test)]
+mod check_status_tests {
+    use super::*;
+    #[test]
+    fn skipped_checks_are_incomplete_and_failures_take_precedence() {
+        let mut result = CheckResult { file: PathBuf::from("new.glb"), lines: vec![CheckLine { ok: true, text: "Structure".into() }], skipped: vec!["Visual goldens".into()] };
+        assert_eq!(result.status(), "INCOMPLETE");
+        assert!(!result.passed());
+        result.lines.push(CheckLine { ok: false, text: "Moved a lock".into() });
+        assert_eq!(result.status(), "FAILED");
+        result.lines.pop(); result.skipped.clear();
+        assert_eq!(result.status(), "PASSED");
+        assert!(result.passed());
+    }
 }

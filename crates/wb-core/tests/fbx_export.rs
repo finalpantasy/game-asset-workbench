@@ -2,7 +2,9 @@
 //! follows Memoria's rules, and by ufbx, an independent reader) and compared with the GLB: vertex count,
 //! positions, UVs, winding, weights summing to 1, bone names and order, parents, rest pose, bind poses.
 use serde_json::json;
+mod support;
 use std::path::{Path, PathBuf};
+use support::fixture;
 use wb_core::fbx::{self, ExportOptions};
 use wb_core::Model;
 
@@ -450,17 +452,8 @@ fn writer_and_reader_agree_on_nodes() {
     assert_eq!((bytes.len() - 140) % 16, 0, "the footer version field sits on a 16-byte boundary");
 }
 
-fn exp(rel: &str) -> PathBuf {
-    PathBuf::from(r"E:\SteamLibrary\steamapps\common\FINAL FANTASY IX\Modding").join(rel)
-}
-
-/// Real files from the workbench; skipped when a file is not on this machine.
-fn real_file(rel: &str, name: &str) {
-    let p = exp(rel);
-    let Ok(bytes) = std::fs::read(&p) else {
-        eprintln!("skip {name}: {} not found", p.display());
-        return;
-    };
+fn real_file(key: &str, name: &str) {
+    let bytes = std::fs::read(fixture(key)).unwrap();
     let ex = export_and_check(&bytes, name, &ExportOptions::default());
     assert_eq!(ex.bones, 27);
     assert!(ex.meshes.iter().all(|m| m.max_influences <= 4));
@@ -468,14 +461,11 @@ fn real_file(rel: &str, name: &str) {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn zidane_overlays_in_stock_order() {
     // Memoria wires the blink to a material by renderer index; stock Zidane's renderers are
     // battle_model0, battle_model1, mesh0, mesh1, so the overlays must come first in the FBX.
-    let p = exp("exports/Zidane-idle-overlays.glb");
-    let Ok(bytes) = std::fs::read(&p) else {
-        eprintln!("skip: {} not found", p.display());
-        return;
-    };
+    let bytes = std::fs::read(fixture("zidane_overlays")).unwrap();
     let ex = export_and_check(&bytes, "zidane-overlays", &ExportOptions { keep_overlays: true, ..Default::default() });
     let names: Vec<&str> = ex.meshes.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(names, ["battle_model0", "battle_model1", "mesh0", "mesh1"]);
@@ -491,16 +481,19 @@ fn export_order_puts_overlays_first() {
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn zidane_stock_mesh() {
-    real_file("exports/Zidane-idle.glb", "zidane-stock");
+    real_file("zidane_stock", "zidane-stock");
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn zidane_belt_edit() {
-    real_file("experiments/zidane-belt-strap-v3/boundary/combined-2-3-4/Zidane-belt-strap-v3-v13-boundary-leftline.glb", "zidane-belt");
+    real_file("zidane_belt", "zidane-belt");
 }
 
 #[test]
+#[ignore = "requires private FFIX fixtures (GAW_FFIX_FIXTURES)"]
 fn zidane_hair_stock_mesh() {
-    real_file("experiments/zidane-hair-tool-v3/stock-mesh/Zidane-hair-stock-mesh.glb", "zidane-hair-stock");
+    real_file("zidane_hair", "zidane-hair-stock");
 }

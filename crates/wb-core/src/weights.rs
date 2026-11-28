@@ -40,7 +40,7 @@ impl Skeleton {
     }
 }
 
-fn mat_diff(a: &Mat4, b: &Mat4) -> (f32, f32) {
+pub(crate) fn mat_diff(a: &Mat4, b: &Mat4) -> (f32, f32) {
     let mut lin = 0f32;
     for c in 0..3 {
         for r in 0..3 {

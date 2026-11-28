@@ -4,7 +4,7 @@
 //! models only; writes a new folder.
 use crate::judgecmd;
 use crate::requestcmd;
-use crate::{Args, KIT_PARTS};
+use crate::Args;
 use image::RgbaImage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -640,7 +640,7 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
     let kinds = parse_kinds(&a)?;
     let top: usize = a.opt("--top").map(|s| s.parse().map_err(|_| format!("--top: cannot read {s}"))).transpose()?.unwrap_or(12);
     let names: Vec<String> = a.opt("--part").map(|s| s.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
-    let parts = Parts::load(&a.opt("--parts").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(KIT_PARTS))).ok();
+    let parts = Parts::load(&a.opt("--parts").map(PathBuf::from).unwrap_or_else(|| crate::project::get().parts.clone())).ok();
     let any_bone = a.flag("--any-bone");
 
     let cand = Model::open(&cand_path)?;

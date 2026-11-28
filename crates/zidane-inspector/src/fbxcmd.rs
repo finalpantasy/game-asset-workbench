@@ -35,6 +35,7 @@ pub fn fbx_cmd(args: &Args) -> Result<(), String> {
     opts.keep_overlays = args.flag("--keep-overlays");
     opts.force = args.flag("--force");
 
+    crate::relayoutjob::check_dir(&out)?;
     let model = Model::open(&file)?;
     let ex = fbx::export_fbx(&model, &opts)?;
 

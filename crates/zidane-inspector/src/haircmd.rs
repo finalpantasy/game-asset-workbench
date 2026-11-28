@@ -366,7 +366,7 @@ pub fn hair_cmd(args: &Args) -> Result<(), String> {
     };
     let mut sel = match opt(args, "--part") {
         Some(part) => {
-            let dir = PathBuf::from(opt(args, "--parts").unwrap_or(crate::KIT_PARTS));
+            let dir = opt(args, "--parts").map(PathBuf::from).unwrap_or_else(|| crate::project::get().parts.clone());
             let parts = Parts::load(&dir)?;
             let id = parts.id_by_name(part).ok_or(format!("no part named {part}"))?;
             Select::Mask(parts.triangle_parts(&model, mesh).iter().map(|&p| p == id).collect())

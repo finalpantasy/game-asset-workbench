@@ -22,3 +22,6 @@ image.workspace = true
 eframe = { version = "0.32", features = ["wgpu"] }
 rfd = "0.15"
 rigkit = { path = "../rigkit" }
+serde = { version = "1", features = ["derive"] }
+tempfile = "3"
+texture2ddecoder = "0.1"

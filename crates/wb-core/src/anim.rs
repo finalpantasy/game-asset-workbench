@@ -26,7 +26,7 @@ pub fn from_trs(t: [f32; 3], q: [f32; 4], s: [f32; 3]) -> Mat4 {
     ]
 }
 
-fn transform(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
+pub(crate) fn transform(m: &Mat4, p: [f32; 3]) -> [f32; 3] {
     [
         m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
         m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
@@ -53,7 +53,7 @@ enum PathKind {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Interp {
+pub(crate) enum Interp {
     Step,
     Linear,
     Cubic,
@@ -82,31 +82,82 @@ pub struct Rig {
     pub clips: Vec<Clip>,
 }
 
-fn arr<const N: usize>(v: Option<&Value>, default: [f32; N]) -> [f32; N] {
-    match v.and_then(Value::as_array) {
-        Some(a) if a.len() == N => std::array::from_fn(|i| a[i].as_f64().unwrap_or(default[i] as f64) as f32),
-        _ => default,
+fn transform_array<const N: usize>(node: &Value, field: &str, default: [f32; N]) -> Result<[f32; N], String> {
+    let Some(value) = node.get(field) else { return Ok(default) };
+    let invalid = || format!("{field} needs {N} finite numbers");
+    let values = value.as_array().filter(|a| a.len() == N).ok_or_else(invalid)?;
+    let mut result = default;
+    for (item, value) in result.iter_mut().zip(values) {
+        *item = value.as_f64().map(|x| x as f32).filter(|x| x.is_finite()).ok_or_else(invalid)?;
     }
+    Ok(result)
 }
 
-impl Rig {
-    pub fn from_glb(glb: &Glb) -> Result<Option<Rig>, String> {
-        let Some(skin) = glb.list("skins").first() else { return Ok(None) };
-        let jn = glb.list("nodes");
-        let mut nodes: Vec<Node> = jn
-            .iter()
-            .map(|n| Node {
+pub(crate) fn read_skin(glb: &Glb, skin: &Value) -> Result<(Vec<usize>, Vec<Mat4>), String> {
+    let nodes = glb.list("nodes").len();
+    let list = skin["joints"].as_array().filter(|joints| !joints.is_empty()).ok_or("skin needs at least one joint")?;
+    let mut seen = std::collections::HashSet::new();
+    let joints = list.iter().enumerate().map(|(slot, node)| {
+        let index = node.as_u64().and_then(|n| usize::try_from(n).ok())
+            .filter(|&i| i < nodes).ok_or_else(|| format!("joint slot {slot} refers to an invalid node"))?;
+        if !seen.insert(index) { return Err(format!("joint node {index} appears more than once")); }
+        Ok(index)
+    }).collect::<Result<Vec<_>, String>>()?;
+    let Some(id) = skin.get("inverseBindMatrices") else {
+        let identity = vec![IDENTITY; joints.len()];
+        return Ok((joints, identity));
+    };
+    let id = id.as_u64().and_then(|n| usize::try_from(n).ok()).ok_or("invalid inverseBindMatrices index")?;
+    let spec = glb.list("accessors").get(id).ok_or_else(|| format!("inverse bind accessor {id} is missing"))?;
+    if spec["type"] != "MAT4" || spec["componentType"] != 5126 {
+        return Err("inverse bind matrices need a FLOAT MAT4 accessor".into());
+    }
+    let data = glb.accessor(id)?;
+    if data.count < joints.len() {
+        return Err(format!("inverse bind accessor has {} matrices for {} joints", data.count, joints.len()));
+    }
+    let matrices: Vec<Mat4> = data.data.chunks_exact(16).take(joints.len())
+        .map(|row| std::array::from_fn(|i| row[i] as f32)).collect();
+    if matrices.iter().flatten().any(|x| !x.is_finite()) {
+        return Err("inverse bind matrices contain nonfinite values".into());
+    }
+    Ok((joints, matrices))
+}
+
+pub(crate) struct NodeGraph {
+    nodes: Vec<Node>,
+    order: Vec<usize>,
+}
+
+impl NodeGraph {
+    pub(crate) fn read(glb: &Glb) -> Result<Self, String> {
+        let records = match glb.json.get("nodes") {
+            Some(Value::Array(nodes)) => nodes.as_slice(),
+            Some(_) => return Err("nodes must be an array".into()),
+            None => &[],
+        };
+        let read = |n: &Value| -> Result<Node, String> {
+            if !n.is_object() { return Err("expected an object".into()); }
+            let matrix = n.get("matrix").map(|_| transform_array(n, "matrix", IDENTITY)).transpose()?;
+            Ok(Node {
                 parent: None,
-                t: arr(n.get("translation"), [0.0; 3]),
-                r: arr(n.get("rotation"), [0.0, 0.0, 0.0, 1.0]),
-                s: arr(n.get("scale"), [1.0; 3]),
-                matrix: n.get("matrix").map(|m| arr::<16>(Some(m), IDENTITY)),
+                t: transform_array(n, "translation", [0.0; 3])?,
+                r: transform_array(n, "rotation", [0.0, 0.0, 0.0, 1.0])?,
+                s: transform_array(n, "scale", [1.0; 3])?,
+                matrix,
             })
-            .collect();
-        for (i, n) in jn.iter().enumerate() {
-            for c in n.get("children").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_u64) {
-                if let Some(child) = nodes.get_mut(c as usize) {
-                    child.parent = Some(i);
+        };
+        let mut nodes: Vec<Node> = records.iter().enumerate().map(|(i, n)| {
+            read(n).map_err(|error| format!("node {i}: {error}"))
+        }).collect::<Result<_, _>>()?;
+        for (i, n) in records.iter().enumerate() {
+            let Some(children) = n.get("children") else { continue };
+            let children = children.as_array().ok_or_else(|| format!("node {i}: children must be an array"))?;
+            for value in children {
+                let child = value.as_u64().and_then(|n| usize::try_from(n).ok())
+                    .filter(|&n| n < nodes.len()).ok_or_else(|| format!("node {i} refers to an invalid child node"))?;
+                if nodes[child].parent.replace(i).is_some() {
+                    return Err(format!("node {child} is listed more than once as a child"));
                 }
             }
         }
@@ -124,80 +175,120 @@ impl Rig {
                 return Err("node hierarchy has a cycle".into());
             }
         }
-        let joints: Vec<usize> = skin.get("joints").and_then(Value::as_array).ok_or("skin without joints")?.iter().filter_map(Value::as_u64).map(|j| j as usize).collect();
-        let ibm = match skin.get("inverseBindMatrices").and_then(Value::as_u64) {
-            Some(a) => {
-                let acc = glb.accessor(a as usize)?;
-                (0..acc.count).map(|i| std::array::from_fn(|k| acc.get(i, k) as f32)).collect()
+        Ok(Self { nodes, order })
+    }
+
+    pub(crate) fn world(&self, clip: Option<&Clip>, time: f32) -> Vec<Mat4> {
+        pose_world(&self.nodes, &self.order, clip, time)
+    }
+
+    pub(crate) fn active(&self, roots: Option<&[Value]>) -> Result<Vec<usize>, String> {
+        let Some(roots) = roots else { return Ok(self.order.clone()); };
+        let mut active = vec![false; self.nodes.len()];
+        for root in roots {
+            let i = root.as_u64().and_then(|i| usize::try_from(i).ok())
+                .filter(|&i| i < active.len()).ok_or("scene has an invalid root node")?;
+            if self.nodes[i].parent.is_some() {
+                return Err(format!("scene node {i} has a parent"));
             }
-            None => vec![IDENTITY; joints.len()],
-        };
-        let mut clips = Vec::new();
-        for (ai, a) in glb.list("animations").iter().enumerate() {
-            let samplers = a.get("samplers").and_then(Value::as_array).cloned().unwrap_or_default();
-            let mut channels = Vec::new();
-            let mut duration = 0f32;
-            for ch in a.get("channels").and_then(Value::as_array).into_iter().flatten() {
-                let target = &ch["target"];
-                let (Some(node), Some(path)) = (target["node"].as_u64(), target["path"].as_str()) else { continue };
-                let path = match path {
-                    "translation" => PathKind::T,
-                    "rotation" => PathKind::R,
-                    "scale" => PathKind::S,
-                    _ => continue, // morph weights: not used by FF9 exports
-                };
-                let s = samplers.get(ch["sampler"].as_u64().unwrap_or(0) as usize).ok_or("channel points to a missing sampler")?;
-                let interp = match s.get("interpolation").and_then(Value::as_str).unwrap_or("LINEAR") {
-                    "STEP" => Interp::Step,
-                    "CUBICSPLINE" => Interp::Cubic,
-                    _ => Interp::Linear,
-                };
-                let input = glb.accessor(s["input"].as_u64().ok_or("sampler without input")? as usize)?;
-                let output = glb.accessor(s["output"].as_u64().ok_or("sampler without output")? as usize)?;
-                let times: Vec<f32> = (0..input.count).map(|i| input.get(i, 0) as f32).collect();
-                let values = (0..output.count).map(|i| std::array::from_fn(|k| if k < output.ncomp { output.get(i, k) as f32 } else { 0.0 })).collect();
-                duration = duration.max(times.last().copied().unwrap_or(0.0));
-                channels.push(Channel { node: node as usize, path, interp, times, values });
-            }
-            let name = a.get("name").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("clip{ai}"));
-            clips.push(Clip { name, duration, channels });
+            active[i] = true;
         }
+        for &i in &self.order {
+            if let Some(parent) = self.nodes[i].parent {
+                active[i] = active[parent];
+            }
+        }
+        Ok(self.order.iter().copied().filter(|&i| active[i]).collect())
+    }
+}
+
+pub(crate) fn read_clip(glb: &Glb, ai: usize, a: &Value) -> Result<Clip, String> {
+    let samplers = a.get("samplers").and_then(Value::as_array).cloned().unwrap_or_default();
+    let mut channels = Vec::new();
+    let mut duration = 0f32;
+    for ch in a.get("channels").and_then(Value::as_array).into_iter().flatten() {
+        let target = &ch["target"];
+        let (Some(node), Some(path)) = (target["node"].as_u64(), target["path"].as_str()) else { continue };
+        let path = match path {
+            "translation" => PathKind::T,
+            "rotation" => PathKind::R,
+            "scale" => PathKind::S,
+            _ => continue, // Morph-weight channels are decoded by the scene preview.
+        };
+        let s = samplers.get(ch["sampler"].as_u64().unwrap_or(0) as usize).ok_or("channel points to a missing sampler")?;
+        let interp = match s.get("interpolation").and_then(Value::as_str).unwrap_or("LINEAR") {
+            "STEP" => Interp::Step,
+            "CUBICSPLINE" => Interp::Cubic,
+            _ => Interp::Linear,
+        };
+        let input = glb.accessor(s["input"].as_u64().ok_or("sampler without input")? as usize)?;
+        let output = glb.accessor(s["output"].as_u64().ok_or("sampler without output")? as usize)?;
+        let times: Vec<f32> = (0..input.count).map(|i| input.get(i, 0) as f32).collect();
+        let blocks = if interp == Interp::Cubic { 3 } else { 1 };
+        let components = if path == PathKind::R { 4 } else { 3 };
+        if input.ncomp != 1 || times.is_empty() || times[0] < 0.0 ||
+            times.iter().any(|t| !t.is_finite()) || times.windows(2).any(|w| w[1] <= w[0]) ||
+            times.len().checked_mul(blocks) != Some(output.count) || output.ncomp != components ||
+            output.data.iter().any(|v| !v.is_finite()) {
+            return Err(format!("animation {ai}, node {node}: invalid times or values for sampler"));
+        }
+        let values = (0..output.count).map(|i| std::array::from_fn(|k| if k < output.ncomp { output.get(i, k) as f32 } else { 0.0 })).collect();
+        duration = duration.max(times.last().copied().unwrap_or(0.0));
+        channels.push(Channel { node: node as usize, path, interp, times, values });
+    }
+    let name = a.get("name").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| format!("clip{ai}"));
+    Ok(Clip { name, duration, channels })
+}
+
+fn pose_world(nodes: &[Node], order: &[usize], clip: Option<&Clip>, t: f32) -> Vec<Mat4> {
+    let mut local: Vec<Node> = nodes.to_vec();
+    if let Some(c) = clip {
+        let t = if c.duration > 0.0 { t.rem_euclid(c.duration) } else { 0.0 };
+        for ch in &c.channels {
+            let v = sample(ch, t);
+            if let Some(n) = local.get_mut(ch.node) {
+                n.matrix = None;
+                match ch.path {
+                    PathKind::T => n.t = [v[0], v[1], v[2]],
+                    PathKind::R => n.r = v,
+                    PathKind::S => n.s = [v[0], v[1], v[2]],
+                }
+            }
+        }
+    }
+    let mut world = vec![IDENTITY; local.len()];
+    for &i in order {
+        let n = &local[i];
+        let m = n.matrix.unwrap_or_else(|| from_trs(n.t, n.r, n.s));
+        world[i] = match n.parent {
+            Some(p) => mat_mul(&world[p], &m),
+            None => m,
+        };
+    }
+    world
+}
+
+impl Rig {
+    pub fn from_glb(glb: &Glb) -> Result<Option<Rig>, String> {
+        let Some(skin) = glb.list("skins").first() else { return Ok(None) };
+        let NodeGraph { nodes, order } = NodeGraph::read(glb)?;
+        let (joints, ibm) = read_skin(glb, skin)?;
+        let clips = glb.list("animations").iter().enumerate()
+            .map(|(i, a)| read_clip(glb, i, a)).collect::<Result<Vec<_>, _>>()?;
         Ok(Some(Rig { nodes, order, joints, ibm, clips }))
     }
 
     /// Joint matrices (world * inverse bind) for a clip at time `t` seconds, or the rest pose.
     pub fn joint_matrices(&self, clip: Option<usize>, t: f32) -> Vec<Mat4> {
-        let mut local: Vec<Node> = self.nodes.clone();
-        if let Some(c) = clip.and_then(|c| self.clips.get(c)) {
-            let t = if c.duration > 0.0 { t.rem_euclid(c.duration) } else { 0.0 };
-            for ch in &c.channels {
-                let v = sample(ch, t);
-                if let Some(n) = local.get_mut(ch.node) {
-                    n.matrix = None;
-                    match ch.path {
-                        PathKind::T => n.t = [v[0], v[1], v[2]],
-                        PathKind::R => n.r = v,
-                        PathKind::S => n.s = [v[0], v[1], v[2]],
-                    }
-                }
-            }
-        }
-        let mut world = vec![IDENTITY; local.len()];
-        for &i in &self.order {
-            let n = &local[i];
-            let m = n.matrix.unwrap_or_else(|| from_trs(n.t, n.r, n.s));
-            world[i] = match n.parent {
-                Some(p) => mat_mul(&world[p], &m),
-                None => m,
-            };
-        }
+        let clip = clip.and_then(|i| self.clips.get(i));
+        let world = pose_world(&self.nodes, &self.order, clip, t);
         self.joints.iter().enumerate().map(|(k, &j)| mat_mul(&world[j], &self.ibm[k])).collect()
     }
 }
 
 fn sample(ch: &Channel, t: f32) -> [f32; 4] {
     let n = ch.times.len();
-    // Cubic spline output holds (in-tangent, value, out-tangent) per key; use the value.
+    // Cubic spline output holds (in-tangent, value, out-tangent) per key.
     let val = |k: usize| if ch.interp == Interp::Cubic { ch.values[k * 3 + 1] } else { ch.values[k] };
     if n == 0 {
         return [0.0, 0.0, 0.0, 1.0];
@@ -213,7 +304,24 @@ fn sample(ch: &Channel, t: f32) -> [f32; 4] {
     if ch.interp == Interp::Step {
         return a;
     }
-    let f = (t - ch.times[k]) / (ch.times[k + 1] - ch.times[k]).max(1e-9);
+    let dt = ch.times[k + 1] - ch.times[k];
+    let f = (t - ch.times[k]) / dt;
+    if ch.interp == Interp::Cubic {
+        let f2 = f * f;
+        let f3 = f2 * f;
+        let outgoing = ch.values[3 * k + 2];
+        let incoming = ch.values[3 * (k + 1)];
+        let mut v: [f32; 4] = std::array::from_fn(|j| {
+            (2.0 * f3 - 3.0 * f2 + 1.0) * a[j] + (f3 - 2.0 * f2 + f) * dt * outgoing[j]
+                + (3.0 * f2 - 2.0 * f3) * b[j] + (f3 - f2) * dt * incoming[j]
+        });
+        if ch.path == PathKind::R {
+            let len = v.iter().map(|x| x*x).sum::<f32>().sqrt();
+            if len == 0.0 { return a; }
+            v.iter_mut().for_each(|x| *x /= len);
+        }
+        return v;
+    }
     if ch.path == PathKind::R {
         let d: f32 = (0..4).map(|i| a[i] * b[i]).sum();
         let sgn = if d < 0.0 { -1.0 } else { 1.0 };
@@ -223,6 +331,30 @@ fn sample(ch: &Channel, t: f32) -> [f32; 4] {
         q
     } else {
         std::array::from_fn(|i| a[i] * (1.0 - f) + b[i] * f)
+    }
+}
+
+#[cfg(test)]
+mod sampling_tests {
+    use super::*;
+
+    #[test]
+    fn cubic_pose_uses_segment_tangents_and_elapsed_seconds() {
+        let mut ch = Channel {
+            node: 0, path: PathKind::T, interp: Interp::Cubic, times: vec![1.0, 3.0],
+            values: vec![[99.0; 4], [0.0; 4], [4.0; 4], [2.0; 4], [0.0; 4], [99.0; 4]],
+        };
+        assert_eq!(sample(&ch, 2.0), [0.5; 4]);
+        assert_eq!(sample(&ch, 0.0), [0.0; 4]);
+        assert_eq!(sample(&ch, 4.0), [0.0; 4]);
+        ch.path = PathKind::R;
+        ch.values[1] = [0., 0., 0., 1.];
+        ch.values[4] = ch.values[1];
+        ch.values[2] = [0., 4., 0., 0.];
+        ch.values[3] = [0.; 4];
+        let q = sample(&ch, 2.0);
+        assert!((q[1] - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6);
+        assert_eq!(q[1], q[3]);
     }
 }
 
@@ -295,10 +427,12 @@ fn invert_affine(m: &Mat4) -> Option<Mat4> {
 
 /// Linear blend skinning of one mesh's vertices.
 pub fn skin(mesh: &Mesh, joints: &[Mat4]) -> Vec<[f32; 3]> {
-    mesh.pos
-        .iter()
-        .enumerate()
-        .map(|(v, &p)| {
+    skin_positions(mesh, joints, mesh.pos.iter().copied())
+}
+
+pub(crate) fn skin_positions(mesh: &Mesh, joints: &[Mat4], positions: impl Iterator<Item = [f32; 3]>) -> Vec<[f32; 3]> {
+    positions.enumerate()
+        .map(|(v, p)| {
             let mut out = [0.0f32; 3];
             let mut wsum = 0.0;
             for c in 0..4 {
@@ -374,6 +508,11 @@ impl Rig {
 
     /// World matrix of every joint node at rest (the bind pose), in joint order.
     pub fn rest_joint_world(&self) -> Vec<Mat4> {
+        let world = self.rest_world();
+        self.joints.iter().map(|&j| world[j]).collect()
+    }
+
+    pub(crate) fn rest_world(&self) -> Vec<Mat4> {
         let mut world = vec![IDENTITY; self.nodes.len()];
         for &i in &self.order {
             let n = &self.nodes[i];
@@ -383,7 +522,7 @@ impl Rig {
                 None => m,
             };
         }
-        self.joints.iter().map(|&j| world[j]).collect()
+        world
     }
 
     /// Inverse bind matrices, in joint order.
@@ -393,9 +532,12 @@ impl Rig {
 
     /// For each joint, the index (in joint order) of its nearest ancestor that is also a joint.
     pub fn joint_parents(&self) -> Vec<Option<usize>> {
-        let joint_of_node: std::collections::HashMap<usize, usize> = self.joints.iter().enumerate().map(|(k, &j)| (j, k)).collect();
-        self.joints
-            .iter()
+        self.parents_of_joints(&self.joints)
+    }
+
+    pub(crate) fn parents_of_joints(&self, joints: &[usize]) -> Vec<Option<usize>> {
+        let joint_of_node: std::collections::HashMap<usize, usize> = joints.iter().enumerate().map(|(k, &j)| (j, k)).collect();
+        joints.iter()
             .map(|&j| {
                 let mut at = self.nodes[j].parent;
                 while let Some(p) = at {

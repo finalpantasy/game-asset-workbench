@@ -1,6 +1,7 @@
 //! Checks for a UV re-layout: the same character on a new texture layout.
 //! It must keep the skeleton, clips and triangles, stop sharing texels between surfaces,
 //! and look the same as the original from every side.
+use crate::model::Mesh;
 use crate::render::{self, Camera};
 use crate::{image_textures, uv, Model};
 
@@ -8,6 +9,7 @@ pub struct MeshCheck {
     pub name: String,
     pub image: String,
     pub triangles: [usize; 2],
+    pub same_geometry: bool,
     pub texture_px: [[usize; 2]; 2],
     /// Texels that show on two surfaces, at 1024 (strict interior, back faces left out).
     pub shared_texels: [usize; 2],
@@ -30,6 +32,7 @@ pub struct ViewCheck {
 pub struct Checks {
     pub same_skeleton: bool,
     pub same_clips: bool,
+    pub mesh_counts: [usize; 2],
     pub meshes: Vec<MeshCheck>,
     pub views: Vec<ViewCheck>,
 }
@@ -48,7 +51,10 @@ impl MeshCheck {
 
 impl Checks {
     pub fn same_triangles(&self) -> bool {
-        self.meshes.iter().all(|m| m.triangles[0] == m.triangles[1])
+        self.mesh_counts[0] == self.mesh_counts[1] && self.meshes.iter().all(|m| m.triangles[0] == m.triangles[1])
+    }
+    pub fn same_geometry(&self) -> bool {
+        self.same_triangles() && self.meshes.iter().all(|m| m.same_geometry)
     }
     pub fn unique(&self) -> bool {
         self.meshes.iter().all(|m| m.unplanned_shared() <= MAX_SHARED_AFTER)
@@ -57,8 +63,25 @@ impl Checks {
         self.views.iter().all(|v| v.mean_diff <= MAX_MEAN_DIFF && v.over_24 * 100 <= v.model_px)
     }
     pub fn passed(&self) -> bool {
-        self.same_skeleton && self.same_clips && self.same_triangles() && self.unique() && self.looks_same()
+        self.same_skeleton && self.same_clips && self.same_geometry() && self.unique() && self.looks_same()
     }
+}
+
+fn same_geometry(original: &Mesh, candidate: &Mesh) -> bool {
+    if original.name != candidate.name || original.tris.len() != candidate.tris.len() {
+        return false;
+    }
+    let keys = |mesh: &Mesh| {
+        let mut keys: Vec<_> = mesh.tris.iter().map(|triangle| {
+            let [a, b, c] = triangle.map(|index| {
+                mesh.pos[index as usize].map(|coord| if coord == 0.0 { 0 } else { coord.to_bits() })
+            });
+            [[a, b, c], [b, c, a], [c, a, b]].into_iter().min().unwrap()
+        }).collect();
+        keys.sort_unstable();
+        keys
+    };
+    keys(original) == keys(candidate)
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -107,6 +130,7 @@ pub fn check_keep(a: &Model, b: &Model, yaws: &[f32], px: usize, keep: &[(String
                 name: ma.name.clone(),
                 image,
                 triangles: [ma.tris.len(), mb.tris.len()],
+                same_geometry: same_geometry(ma, mb),
                 texture_px: [sa, sb],
                 shared_texels: [shared(ma, &[]).0, after],
                 kept_shared,
@@ -137,5 +161,6 @@ pub fn check_keep(a: &Model, b: &Model, yaws: &[f32], px: usize, keep: &[(String
             ViewCheck { yaw_deg: y, model_px: n, mean_diff: if n == 0 { 0.0 } else { sum as f32 / n as f32 }, over_24: over }
         })
         .collect();
-    Checks { same_skeleton: a.joint_names == b.joint_names, same_clips: a.clips == b.clips, meshes, views }
+    Checks { same_skeleton: a.joint_names == b.joint_names, same_clips: a.clips == b.clips,
+        mesh_counts: [a.meshes.len(), b.meshes.len()], meshes, views }
 }

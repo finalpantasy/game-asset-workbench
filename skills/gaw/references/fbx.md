@@ -69,3 +69,5 @@ In game (one hidden launch, private copy, HD Characters plugin, blink box of `98
 Probe colors: the head has three texture animations (closed-eye box 224,216-272,248, open-eye box 200,184-248,216, target 32,116-80,148 at 512 px), so `probe_paint.py` paints the closed-eye box blue and the open-eye box red. Blue on the eyes only at the blinks and red the rest of the time shows both boxes are in use; anything else on open eyes means the open-eye box does not hold open-eye art. `run_ship_check.py` and `run_blink_battle.py` count both colors.
 
 Checked 2026-11-17 (belt on the stock layout, two-color probe, one hidden launch, `review/belt-stock-probe2-ship/`): red on the eyes in 144 of 150 closeups, blue in 6 (3 blinks), none with neither color.
+
+The FBX output folder must be new or empty. An existing export is never replaced; choose another folder for a new run. Installed-game destination protection applies to export outputs.

@@ -1,7 +1,7 @@
 //! `gaw judge`: perceptual checks (FLIP, SSIM) on two images or two GLBs, golden
 //! renders, and regression runs against them. The math is in `wb_core::perceptual`, the fixed view
 //! set in `wb_core::golden`. Nothing here touches an input file or the game folder.
-use crate::{Args, KIT_PARTS};
+use crate::Args;
 use image::RgbaImage;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -563,7 +563,7 @@ fn pick_views(a: &A, all: Vec<View>) -> Result<Vec<View>, String> {
 }
 
 fn load_parts(a: &A) -> Option<Parts> {
-    let dir = a.opt("--parts").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(KIT_PARTS));
+    let dir = a.opt("--parts").map(PathBuf::from).unwrap_or_else(|| crate::project::get().parts.clone());
     Parts::load(&dir).ok()
 }
 

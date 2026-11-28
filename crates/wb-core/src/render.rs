@@ -1,6 +1,6 @@
 //! Small CPU renderer: unlit textured triangles (the way the game draws characters),
 //! a depth buffer, and a pick buffer that records which triangle owns each pixel.
-use crate::{Model, Texture};
+use crate::{preview::PosedPrimitive, Model, Texture};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Camera {
@@ -38,6 +38,10 @@ impl Camera {
     /// Front view where the model's height fills `fill` of the view height and its width fits too.
     pub fn fit(model: &Model, aspect: f32, fill: f32, ortho: bool) -> Camera {
         let (lo, hi) = bounds(model);
+        Self::fit_bounds(lo, hi, aspect, fill, ortho)
+    }
+
+    pub fn fit_bounds(lo: [f32; 3], hi: [f32; 3], aspect: f32, fill: f32, ortho: bool) -> Camera {
         let target = std::array::from_fn(|k| 0.5 * (lo[k] + hi[k]));
         let half_h = 0.5 * (hi[1] - lo[1]);
         // Width allows for turning the model: the larger of its x and z extents.
@@ -46,6 +50,28 @@ impl Camera {
         let need = (half_h / fill).max(half_w / (aspect.max(0.1) * 0.95)).max(1e-3);
         let t = (fov_y * 0.5).tan();
         Camera { yaw: std::f32::consts::PI, pitch: 0.0, dist: need / t + half_w, target, fov_y, ortho, ortho_half: need }
+    }
+
+    /// Widen a level square perspective preview so its bounds remain visible.
+    pub fn contain_bounds(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        let mut fits = true;
+        for x in [lo[0], hi[0]] {
+            for y in [lo[1], hi[1]] {
+                for z in [lo[2], hi[2]] {
+                    let [u, v, depth] = self.project(100, 100, [x, y, z]);
+                    fits &= depth > 1e-3 && (2.0..=98.0).contains(&u) && (2.0..=98.0).contains(&v);
+                }
+            }
+        }
+        if !fits {
+            self.target = std::array::from_fn(|k| 0.5 * lo[k] + 0.5 * hi[k]);
+            let [hx, hy, hz] = std::array::from_fn(|k| 0.5 * hi[k] - 0.5 * lo[k]);
+            let (sin, cos) = self.yaw.sin_cos();
+            let half_width = hx * cos.abs() + hz * sin.abs();
+            let half_depth = hx * sin.abs() + hz * cos.abs();
+            self.dist =
+                half_depth + half_width.max(hy).max(1e-3) / (0.92 * (self.fov_y * 0.5).tan()) + 1e-3;
+        }
     }
 
     /// Zoom by a factor (< 1 moves closer).
@@ -100,6 +126,25 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     /// Global triangle id per pixel (see `tri_offsets`), -1 for background.
     pub pick: Vec<i32>,
+}
+
+impl Frame {
+    /// Clear uncovered pixels to transparent black and return the visible x, y, width and height.
+    pub fn transparent_background(&mut self) -> Option<[usize; 4]> {
+        let (mut left, mut top, mut right, mut bottom) = (self.w, self.h, 0, 0);
+        for (i, (id, pixel)) in self.pick.iter().zip(self.rgba.chunks_exact_mut(4)).enumerate() {
+            if *id < 0 {
+                pixel.fill(0);
+            } else {
+                let (x, y) = (i % self.w, i / self.w);
+                left = left.min(x);
+                top = top.min(y);
+                right = right.max(x + 1);
+                bottom = bottom.max(y + 1);
+            }
+        }
+        (right > left).then(|| [left, top, right - left, bottom - top])
+    }
 }
 
 /// Start of each mesh's triangles in the global triangle numbering.
@@ -196,7 +241,21 @@ pub fn render(model: &Model, textures: &[Option<Texture>], o: &Options, tint: &d
 
 /// As `render`, drawing only the triangles `keep(mesh, tri)` accepts (isolating a part, or
 /// hiding one to see what is behind it). Hidden triangles never reach the pick buffer.
+pub fn render_preview(
+    model: &Model, textures: &[Option<Texture>], o: &Options, pose: &[PosedPrimitive],
+    tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>,
+) -> Frame {
+    draw(model, textures, o, tint, None, Some(pose))
+}
+
 pub fn render_masked(model: &Model, textures: &[Option<Texture>], o: &Options, tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>, keep: Option<&dyn Fn(usize, usize) -> bool>) -> Frame {
+    draw(model, textures, o, tint, keep, None)
+}
+
+fn draw(
+    model: &Model, textures: &[Option<Texture>], o: &Options, tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>,
+    keep: Option<&dyn Fn(usize, usize) -> bool>, pose: Option<&[PosedPrimitive]>,
+) -> Frame {
     let (w, h) = (o.w.max(1), o.h.max(1));
     let mut rgba = vec![0u8; w * h * 4];
     let (top, bot) = o.background;
@@ -215,27 +274,33 @@ pub fn render_masked(model: &Model, textures: &[Option<Texture>], o: &Options, t
     let oscale = 0.5 * h as f32 / cam.ortho_half.max(1e-6);
     let (cx, cy) = (0.5 * w as f32, 0.5 * h as f32);
     let offsets = tri_offsets(model);
-    for (mi, m) in model.meshes.iter().enumerate() {
+    for i in 0..pose.map_or(model.meshes.len(), <[PosedPrimitive]>::len) {
+        let instance = pose.map(|draws| &draws[i]);
+        let mi = instance.map_or(i, |instance| instance.mesh);
+        let m = &model.meshes[mi];
         let tex = m.image.and_then(|i| textures.get(i)).and_then(|t| t.as_ref());
-        let pos = o.positions.and_then(|p| p.get(mi)).map(|v| v.as_slice()).unwrap_or(&m.pos);
-        // Project vertices once: screen x, y and camera depth z.
-        let proj: Vec<[f32; 3]> = pos
-            .iter()
-            .map(|&p| {
-                let d = sub(p, eye);
-                let z = dot(d, f);
-                if cam.ortho {
-                    [cx + oscale * dot(d, r), cy - oscale * dot(d, u), z]
-                } else {
-                    [cx + focal * dot(d, r) / z, cy - focal * dot(d, u) / z, z]
-                }
-            })
-            .collect();
+        // Project one primitive at a time, keeping shared mesh vertices in local space.
+        let project = |p| {
+            let d = sub(p, eye);
+            let z = dot(d, f);
+            if cam.ortho {
+                [cx + oscale * dot(d, r), cy - oscale * dot(d, u), z]
+            } else {
+                [cx + focal * dot(d, r) / z, cy - focal * dot(d, u) / z, z]
+            }
+        };
+        let proj: Vec<_> = match instance {
+            Some(instance) => instance.positions(&m.pos).map(project).collect(),
+            None => o.positions.and_then(|p| p.get(mi)).unwrap_or(&m.pos).iter().copied().map(project).collect(),
+        };
         for (ti, t) in m.tris.iter().enumerate() {
             if keep.is_some_and(|k| !k(mi, ti)) {
                 continue;
             }
             let [a, b, c] = t.map(|v| proj[v as usize]);
+            if a.iter().chain(&b).chain(&c).any(|v| !v.is_finite()) {
+                continue;
+            }
             if !cam.ortho && (a[2] < 1e-3 || b[2] < 1e-3 || c[2] < 1e-3) {
                 continue;
             }

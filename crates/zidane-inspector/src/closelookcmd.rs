@@ -5,7 +5,7 @@
 //! the hair session reviews). Optionally draws the boxes of defect runs on the crops. Reads
 //! models only; writes a new folder.
 use crate::defectscmd::{make_views, part_keep};
-use crate::{Args, KIT_PARTS};
+use crate::Args;
 use image::RgbaImage;
 use serde_json::Value;
 use std::f32::consts::PI;
@@ -199,7 +199,7 @@ pub fn closelook_cmd(args: &Args) -> Result<(), String> {
     };
 
     let models: Vec<Model> = paths.iter().map(|p| Model::open(Path::new(p))).collect::<Result<_, _>>()?;
-    let parts = Parts::load(Path::new(KIT_PARTS)).ok();
+    let parts = Parts::load(crate::project::get().parts.as_path()).ok();
     let names = vec![part.clone()];
     let keep = part_keep(&models[0], &names, parts.as_ref(), false)?;
 

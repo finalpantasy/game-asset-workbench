@@ -300,7 +300,7 @@ impl Mark {
             script,
             script_events: VecDeque::new(),
             script_wait: 0,
-            requests_dir: args.opt("--requests-dir").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(requestcmd::REQUESTS_DIR)),
+            requests_dir: args.opt("--requests-dir").map(PathBuf::from).unwrap_or_else(|| crate::project::get().requests.clone()),
         })
     }
 
@@ -774,7 +774,7 @@ impl App {
             });
             let edits = topo.as_ref().is_some_and(|t| m.has_edits(t));
             ui.horizontal(|ui| {
-                if ui.add_enabled(edits && m.busy.is_none(), egui::Button::new("Save as...")).on_hover_text("Writes the edited model to a NEW file in the Modding folder, then runs the checks").clicked() {
+                if ui.add_enabled(edits && m.busy.is_none(), egui::Button::new("Save as...")).on_hover_text("Writes the edited model to a new file in the project folder, then runs the checks").clicked() {
                     m.save_as_dialog(ctx, d);
                 }
                 if ui.add_enabled(edits && m.busy.is_none(), egui::Button::new("Fix my edit")).on_hover_text("Saves a request with the model before and after your edit, so the AI can clean it up (smooth, re-weight, repaint seams). Uses the note above.").clicked() {
@@ -791,8 +791,15 @@ impl App {
                 });
             }
             if let Some(c) = &m.checks {
-                let ok = c.passed();
-                pill(ui, if ok { "Checks passed" } else { "Checks failed" }, if ok { theme::GREEN } else { theme::RED });
+                let (label, color) = match c.status() {
+                    "PASSED" => ("Checks passed", theme::GREEN),
+                    "INCOMPLETE" => ("Checks incomplete", theme::GOLD),
+                    _ => ("Checks failed", theme::RED),
+                };
+                pill(ui, label, color);
+                for skipped in &c.skipped {
+                    ui.label(RichText::new(format!("Not checked: {skipped}")).size(12.0).color(theme::GOLD));
+                }
                 for l in &c.lines {
                     ui.label(RichText::new(format!("{} {}", if l.ok { "✔" } else { "✖" }, l.text)).size(12.0).color(if l.ok { theme::WEAK } else { theme::RED }));
                 }
@@ -2089,10 +2096,11 @@ impl Mark {
                     self.checks_running = false;
                     done = true;
                     if self.scripted {
-                        println!("checks {} for {}", if c.passed() { "PASSED" } else { "FAILED" }, c.file.display());
+                        println!("checks {} for {}", c.status(), c.file.display());
                         for l in &c.lines {
                             println!("  {} {}", if l.ok { "ok  " } else { "FAIL" }, l.text);
                         }
+                        for skipped in &c.skipped { println!("  SKIP {skipped}"); }
                     }
                     self.checks = Some(c);
                 }
@@ -2156,7 +2164,7 @@ impl Mark {
         let (_, stamp) = requestcmd::local_stamp();
         let stem = d.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "model".into());
         let name = format!("{stem}-edit-{}.glb", stamp.replace([' ', ':'], "-").replace("--", "-"));
-        let dir = Path::new(requestcmd::MODDING).join("exports");
+        let dir = crate::project::get().exports.clone();
         let pick = rfd::FileDialog::new().set_title("Save the edited model as a new file").set_directory(&dir).set_file_name(&name).add_filter("Character export (GLB)", &["glb"]).save_file();
         if let Some(p) = pick {
             self.save_glb(ctx, d, p);
@@ -2184,7 +2192,7 @@ impl Mark {
         let d = d.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let r = requestcmd::edited_glb(&d, &topo, &gpos, &edited).and_then(|b| std::fs::write(&path, b).map_err(|e| format!("{}: {e}", path.display())));
+            let r = requestcmd::edited_glb(&d, &topo, &gpos, &edited).and_then(|b| crate::project::write_new(&path, &b));
             match r {
                 Ok(()) => {
                     let _ = tx.send(Work::Glb(Ok(path.clone())));

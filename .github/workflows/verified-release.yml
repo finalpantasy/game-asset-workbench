@@ -30,7 +30,7 @@ jobs:
       - name: Build
         run: cargo build --release --locked
 
-      # gaw.exe, zidane-inspector.exe (the old name, which runs gaw), README.md and LICENSE.
+      # Include the Blender helper beside the executables so relayout works from an unpacked download.
       - name: Package
         id: package
         env:
@@ -44,7 +44,8 @@ jobs:
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for src, arc in (('target/release/gaw.exe', 'gaw.exe'),
                                ('target/release/zidane-inspector.exe', 'zidane-inspector.exe'),
-                               ('README.md', 'README.md'), ('LICENSE', 'LICENSE')):
+                               ('README.md', 'README.md'), ('LICENSE', 'LICENSE'),
+                               ('tools/uv_relayout.py', 'tools/uv_relayout.py')):
                   z.write(src, arc)
           PY
           (cd out && sha256sum "$name" > SHA256SUMS.txt)

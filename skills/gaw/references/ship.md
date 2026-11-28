@@ -13,3 +13,10 @@ What to know:
 - The battle camera is random per launch, so two launches almost never frame the same view. To compare, take 40 `battle-solo` frames per build (`run_battle_dxt.py ART LABEL`), then pick the pair with the best silhouette overlap (IoU, then masked PSNR). The earlier ~30 dB figure came from mismatched pose/view, not from DXT: unmatched pairs score 18-32 dB, the matched pair 46.7 dB.
 - Shipping is the last step. Run `judge` on the PNG sheets first; DXT only adds compression noise (about 46 dB at a matched close-up, invisible by eye). Do not run `judge` across two launches of a battle; the camera differs.
 - Never write the output into a game folder. Put it in a new folder and let the user or a test harness copy it into a private game copy.
+
+## Before shipping: 4096 sheets from stock-size paint (texkit)
+
+`python tools/texkit/upscale_sheets.py OUT_DIR SHEET.png [...] [KEY=VALUE]` upscales atlases with the local Real-ESRGAN (ncnn-vulkan; set `REALESRGAN_EXE`, with `models/` beside it). It runs below-normal priority, one sheet at a time, and writes `OUT_DIR/<stem>.png` plus `upscale.json`. Then `gaw swap` each sheet into the GLB.
+- It first pads the cutouts: texels under alpha 128 take the nearest solid color, so island edges do not bleed. Alpha is Lanczos-upscaled from stock. On Zidane the cutout share moved by under 0.03%; `swap` still warns that about 1,000 pixels switch, which is the smoother outline.
+- `METHOD`: `x4x4` (model twice, Lanczos down to `SIZE`; real 4096 edges, the pick for Zidane), `x4` (one pass, about 2048 detail), `pre2` (Lanczos to 1024, then the model; smears), `lanczos` (control). `MODEL` `realesrgan-x4plus` beat `-x4plus-anime` (flatter, cel look).
+- `GRAIN`: strokes along the paint direction, scaled by how busy stock's paint is (`AMP_LO`/`AMP_HI`) and faded on edges (`EDGE_G`). On cloth and skin it read as fur or sandpaper (11-19), so the body sheets ship without it. On hair it is right: see `hair-strap.md` cut-s.

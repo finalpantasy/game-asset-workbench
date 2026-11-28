@@ -2077,6 +2077,45 @@ pub struct SpeckOut {
     pub px: usize,
 }
 
+fn same_rendered_surface(model: &Model, first: i32, second: i32, epsilon: f32) -> bool {
+    if first == second {
+        return true;
+    }
+    if first < 0 || second < 0 {
+        return false;
+    }
+    let (mesh_a, tri_a) = render::split_id(model, first as usize);
+    let (mesh_b, tri_b) = render::split_id(model, second as usize);
+    if mesh_a != mesh_b {
+        return false;
+    }
+    let mesh = &model.meshes[mesh_a];
+    let other = mesh.tris[tri_b].map(|index| mesh.pos[index as usize]);
+    let close = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).all(|(p, q)| (p - q).abs() <= epsilon);
+    let mut shared = None;
+    for corner in mesh.tris[tri_a].map(|index| mesh.pos[index as usize]) {
+        if other.iter().any(|&candidate| close(corner, candidate)) {
+            if shared.is_some_and(|point| !close(corner, point)) {
+                return true;
+            }
+            shared = Some(corner);
+        }
+    }
+    false
+}
+
+fn median_lab(labs: &[[f32; 3]], pixels: &[usize]) -> [f32; 3] {
+    std::array::from_fn(|channel| {
+        let mut values = [0.0; 9];
+        for (&index, value) in pixels.iter().zip(&mut values) {
+            *value = labs[index][channel];
+        }
+        let mid = pixels.len() / 2;
+        values[..pixels.len()].sort_by(f32::total_cmp);
+        (values[(pixels.len() - 1) / 2] + values[mid]) * 0.5
+    })
+}
+
 /// Specks in a render: small cut-off fragments of the part (their own connected pieces) and
 /// clusters of one- or two-pixel dots whose colour differs from both sides in most directions
 /// (pin holes through a card, orange or dark dots on a flat area).
@@ -2165,6 +2204,10 @@ pub fn specks(model: &Model, tex: &[Option<Texture>], sc: &ShotCtx, kg: &[bool])
     // together, and keeps strands (2 px wide and more) and straight edges.
     let labs = lab_image(sc);
     let inner = erode(&mask, w, h, 3);
+    let pick = &sc.shot.pick;
+    let (lo, hi) = render::bounds(model);
+    let epsilon = 1e-5 * (0..3).map(|axis| (hi[axis] - lo[axis]).powi(2)).sum::<f32>().sqrt().max(1e-6);
+    let mut neighbours = HashMap::new();
     let mut dot = vec![false; w * h];
     for y in 3..h - 3 {
         for x in 3..w - 3 {
@@ -2172,23 +2215,26 @@ pub fn specks(model: &Model, tex: &[Option<Texture>], sc: &ShotCtx, kg: &[bool])
             if !inner[i] {
                 continue;
             }
-            let mut med = [0.0f32; 3];
-            for (c, m) in med.iter_mut().enumerate() {
-                let mut v = [0.0f32; 9];
-                let mut k = 0;
-                for dy in 0..3 {
-                    for dx in 0..3 {
-                        v[k] = labs[(y + dy - 1) * w + x + dx - 1][c];
-                        k += 1;
-                    }
-                }
-                v.sort_by(|a, b| a.total_cmp(b));
-                *m = v[4];
-            }
+            let local = [i - w - 1, i - w, i - w + 1, i - 1, i, i + 1, i + w - 1, i + w, i + w + 1];
+            let axial = [i - 1, i + 1, i - w, i + w];
             // Dither: a pixel that differs from all four neighbours is part of a checker of two tones,
             // which no strand edge or card border produces (those differ on one or two sides).
-            let four = [i - 1, i + 1, i - w, i + w].iter().all(|&j| de(labs[i], labs[j]) >= DITHER_DE);
-            dot[i] = four || de(labs[i], med) >= DOT_DE;
+            let four = axial.iter().all(|&j| de(labs[i], labs[j]) >= DITHER_DE);
+            if !four && de(labs[i], median_lab(&labs, &local)) < DOT_DE {
+                continue;
+            }
+            let mut surface = [i; 9];
+            let mut count = 0;
+            for j in local {
+                let (first, second) = (pick[i].min(pick[j]), pick[i].max(pick[j]));
+                if first == second || *neighbours.entry((first, second)).or_insert_with(|| same_rendered_surface(model, first, second, epsilon)) {
+                    surface[count] = j;
+                    count += 1;
+                }
+            }
+            dot[i] = (count >= 4 && de(labs[i], median_lab(&labs, &surface[..count])) >= DOT_DE)
+                || (count == 9 && four)
+                || (count == 1 && four && axial.iter().all(|&j| pick[j] == pick[axial[0]]));
         }
     }
     let tl = 16usize;
@@ -2223,7 +2269,7 @@ pub fn specks(model: &Model, tex: &[Option<Texture>], sc: &ShotCtx, kg: &[bool])
         let raw = (1.0 + n as f64 / 12.0).min(4.0);
         let mut d = Defect { kind: Kind::Speck, raw, score: raw / Kind::Speck.limit(), note: String::new(), tris: Vec::new(), anchors: Vec::new(), boxes: Vec::new(), island: None, screen: Some(Screen { view: sc.name.clone(), px: sc.px, bbox: [x0 as i32, y0 as i32, x1 as i32, y1 as i32] }) };
         attach_pixels(&mut d, model, tex, sc, &pix);
-        d.note = format!("{} dots in {} px: one- or two-pixel specks whose colour differs from their surroundings (pin holes through a card, or stray dark or orange texels); the render shows them as noise", n, x1 - x0);
+        d.note = format!("{} dots in {} px: stray texels that differ from the same surface, or enclosed pinholes", n, x1 - x0);
         out.defects.push(d);
     }
     out

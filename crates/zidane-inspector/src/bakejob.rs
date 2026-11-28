@@ -20,7 +20,7 @@ mod rt;
 fn input_path(args: &Args) -> PathBuf {
     match args.0.first() {
         Some(a) if !a.starts_with("--") => PathBuf::from(a),
-        _ => PathBuf::from(crate::STOCK),
+        _ => crate::project::get().stock.clone(),
     }
 }
 

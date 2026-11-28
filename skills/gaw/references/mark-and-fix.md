@@ -12,6 +12,8 @@ gaw requests show latest          # readable: note, marked triangles by part, ed
 
 `latest` means newest saved. If the user pasted a folder name or path, pass that instead; it may not be the newest.
 
+For a visual review, put the request's original in A and the edited GLB in B. Compare's **Review candidate** section checks locks from the latest saved request for A. Pick any saved close-up to apply its camera and pose to both files. **Export and check** writes B to an empty folder and shows the FBX readback result. Game verification still uses a private game copy.
+
 A request holds: the user's note (this is the task), the source file, marked triangles by mesh and kit part, edge loops with 3D positions, a mask PNG per texture, texture crops, a screenshot with the area outlined, and locked places. Open the screenshot and the masks. The numbers say where; the picture says what the user meant.
 
 Kinds: `mark` (point at a problem) and `fix my edit` (the request carries the original and the user's rough edit; clean the edit up).
@@ -25,7 +27,7 @@ Kinds: `mark` (point at a problem) and `fix my edit` (the request carries the or
 
 1. Edit into a new file. Never edit the source in place.
 2. `gaw compare source.glb cand.glb`: the changed parts must match the marked parts.
-3. `gaw requests locks latest cand.glb`: prints "Locks held", or lists moved places and exits 1. Locks compare by mesh and vertex number, so a candidate with different meshes or vertex counts cannot be checked place by place; the command says so. Then compare renders instead.
+3. `gaw requests locks latest cand.glb`: prints "Locks held", or lists moved places and exits 1. Locks compare by mesh and vertex number, so a candidate with different meshes or vertex counts cannot be checked place by place; the command says so. Then compare renders instead. Empty lock lists, malformed positions or vertex references, and invalid tolerances are errors; they never count as held locks.
 4. `gaw views` lists saved close-up views. `gaw views render cand.glb --out-dir DIR` draws the candidate from each one (posed, at the saved time). Render the stock file the same way and look at both pictures.
 5. `gaw judge` against goldens (`references/judge.md`), with `--only` set to the marked parts.
 
