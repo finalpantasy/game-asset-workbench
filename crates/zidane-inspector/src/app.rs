@@ -21,6 +21,9 @@ mod terrainpage;
 mod referencepage;
 #[path = "scenepatchpage.rs"]
 mod scenepatchpage;
+#[path = "compareview.rs"]
+mod compareview;
+use compareview::CompareLayout;
 
 const FRONT: f32 = std::f32::consts::PI;
 const BACK: f32 = 0.0;
@@ -117,6 +120,10 @@ struct App {
     inspect_path: PathBuf,
     a: Option<Arc<Doc>>,
     b: Option<Arc<Doc>>,
+    c: Option<Arc<Doc>>,
+    compare_layout: CompareLayout,
+    compare_details: bool,
+    swipe_split: f32,
     diff: Option<Arc<DiffView>>,
     diff_running: bool,
     tol: u8,
@@ -171,9 +178,11 @@ struct App {
     vp_inspect: Viewport,
     vp_a: Viewport,
     vp_b: Viewport,
+    vp_c: Viewport,
     pose_i: PoseCache,
     pose_a: PoseCache,
     pose_b: PoseCache,
+    pose_c: PoseCache,
     tex_cache: HashMap<(usize, usize, u8), egui::TextureHandle>,
 
     advanced: bool,
@@ -304,6 +313,14 @@ pub fn run(args: &Args) -> Result<(), String> {
     let baseline = known.iter().find(|k| k.label == "Finish v29").or_else(|| known.first()).map(|k| k.path.clone()).unwrap_or_else(|| crate::project::get().stock.clone());
     let a_path = args.opt("--a").map(PathBuf::from).unwrap_or(baseline);
     let b_path = args.opt("--b").map(PathBuf::from);
+    let c_path = args.opt("--c").filter(|path| !path.starts_with("--")).map(PathBuf::from);
+    if args.flag("--c") && c_path.is_none() {
+        return Err("--c requires a GLB path".into());
+    }
+    let compare_layout = CompareLayout::from_args(args, c_path.is_some())?;
+    if page != Page::Compare && (c_path.is_some() || args.flag("--compare-layout")) {
+        return Err("--c and --compare-layout are options for the Compare page".into());
+    }
     let review_auto = match (args.opt("--review-deform"), args.opt("--review-export")) {
         (Some(_), Some(_)) => return Err("Choose one automatic review per launch".into()),
         (Some(path), None) => Some((ReviewTask::Deform, PathBuf::from(path))),
@@ -347,6 +364,10 @@ pub fn run(args: &Args) -> Result<(), String> {
         inspect_path,
         a: None,
         b: None,
+        c: None,
+        compare_layout,
+        compare_details: compare_layout == CompareLayout::SideBySide || review_auto.is_some(),
+        swipe_split: 0.5,
         diff: None,
         diff_running: false,
         tol: args.tol()?,
@@ -360,7 +381,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         playing: false,
         time,
         speed: 1.0,
-        show_changes: args.flag("--changes") || page == Page::Compare,
+        show_changes: args.flag("--changes") || (page == Page::Compare && compare_layout == CompareLayout::SideBySide),
         show_dead: args.flag("--dead"),
         selection: match args.opt("--region") {
             Some(s) => {
@@ -405,9 +426,11 @@ pub fn run(args: &Args) -> Result<(), String> {
         vp_inspect: Viewport::default(),
         vp_a: Viewport::default(),
         vp_b: Viewport::default(),
+        vp_c: Viewport::default(),
         pose_i: PoseCache::default(),
         pose_a: PoseCache::default(),
         pose_b: PoseCache::default(),
+        pose_c: PoseCache::default(),
         tex_cache: HashMap::new(),
         advanced: args.flag("--advanced"),
         help: false,
@@ -434,7 +457,7 @@ pub fn run(args: &Args) -> Result<(), String> {
         options,
         Box::new(move |cc| {
             let mut app = app;
-            app.start(&cc.egui_ctx, a_path, b_path, terrain_input);
+            app.start(&cc.egui_ctx, a_path, b_path, c_path, terrain_input);
             if app.page == Page::References {
                 app.references.load(&cc.egui_ctx, reference_paths, reference_landmarks, reference_preview);
                 if let Some((inputs, out, blender)) = automatic_scene {
@@ -521,7 +544,7 @@ mod playback_tests {
 }
 
 impl App {
-    fn start(&mut self, ctx: &egui::Context, a: PathBuf, b: Option<PathBuf>, terrain_input: Option<PathBuf>) {
+    fn start(&mut self, ctx: &egui::Context, a: PathBuf, b: Option<PathBuf>, c: Option<PathBuf>, terrain_input: Option<PathBuf>) {
         theme::install(ctx);
         self.styled = true;
         match self.page {
@@ -529,6 +552,9 @@ impl App {
                 self.load(ctx, Slot::A, a);
                 if let Some(b) = b {
                     self.load(ctx, Slot::B, b);
+                }
+                if let Some(c) = c {
+                    self.load(ctx, Slot::C, c);
                 }
             }
             Page::Inspect | Page::Swap | Page::Mark => {
@@ -602,6 +628,7 @@ impl App {
                                     self.reframe.get_or_insert(self.cam.yaw);
                                 }
                                 Slot::B => self.b = Some(d),
+                                Slot::C => self.set_third_source(Some(d)),
                             }
                             if let (Some(name), Some(p)) = (self.want_part.take(), self.parts.as_ref()) {
                                 if let Some(id) = p.id_by_name(&name) {
@@ -678,7 +705,7 @@ impl App {
         Some(t)
     }
 
-    fn playback_duration(&self, docs: [Option<&Doc>; 2]) -> f32 {
+    fn playback_duration<const N: usize>(&self, docs: [Option<&Doc>; N]) -> f32 {
         let Some(clip) = self.clip.as_deref() else { return 0.0 };
         docs.into_iter().flatten().filter_map(|doc| {
             doc.clip_index(clip).map(|index| doc.clip_duration(index))
@@ -917,15 +944,67 @@ impl App {
 
     // ---------- shared controls ----------
 
+    fn set_third_source(&mut self, source: Option<Arc<Doc>>) {
+        self.c = source;
+        self.vp_c = Viewport::default();
+        self.pose_c = PoseCache::default();
+    }
+
+    fn can_swap_sources(&self) -> bool {
+        self.loading.iter().all(|(slot, _)| *slot == Slot::Inspect)
+    }
+
+    fn swap_sources(&mut self, left: Slot, right: Slot) {
+        match (left, right) {
+            (Slot::A, Slot::B) | (Slot::B, Slot::A) => std::mem::swap(&mut self.a, &mut self.b),
+            (Slot::A, Slot::C) | (Slot::C, Slot::A) => std::mem::swap(&mut self.a, &mut self.c),
+            (Slot::B, Slot::C) | (Slot::C, Slot::B) => std::mem::swap(&mut self.b, &mut self.c),
+            _ => return,
+        }
+        self.diff = None;
+        self.review = None;
+        self.tex_cache.retain(|(_, _, kind), _| *kind != 1);
+        if left == Slot::A || right == Slot::A {
+            self.reframe.get_or_insert(self.cam.yaw);
+        }
+    }
+
     fn file_picker(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, slot: Slot, current: Option<&Arc<Doc>>) {
         let text = match current {
             Some(d) => d.label.clone(),
             None if self.is_loading(slot) => "Opening...".into(),
+            None if slot == Slot::C => "Add third model".into(),
             None => "Choose a file".into(),
         };
         let mut pick: Option<PathBuf> = None;
         let mut browse = false;
-        egui::ComboBox::from_id_salt(("pick", slot as u8)).selected_text(RichText::new(text).strong()).width(250.0).height(420.0).show_ui(ui, |ui| {
+        let mut switch = None;
+        let mut clear = false;
+        let width = if slot == Slot::Inspect { 250.0 } else { 165.0 };
+        let menu = egui::ComboBox::from_id_salt(("pick", slot as u8))
+            .selected_text(RichText::new(text).strong())
+            .width(width)
+            .height(420.0);
+        let menu = if slot == Slot::Inspect { menu } else { menu.truncate() };
+        let menu = menu.show_ui(ui, |ui| {
+            if slot != Slot::Inspect {
+                ui.add_enabled_ui(self.can_swap_sources(), |ui| {
+                    for (other, label, source) in [
+                        (Slot::A, "A", &self.a),
+                        (Slot::B, "B", &self.b),
+                        (Slot::C, "C", &self.c),
+                    ] {
+                        if let Some(doc) = source.as_ref().filter(|_| {
+                            slot != other && (current.is_some() || other == Slot::C)
+                        }) {
+                            if ui.selectable_label(false, format!("Use {label} · {}", doc.label))
+                                .on_hover_text(doc.path.display().to_string()).clicked() {
+                                switch = Some(other);
+                            }
+                        }
+                    }
+                });
+            }
             for k in &self.known {
                 let sel = current.is_some_and(|d| d.path == k.path);
                 let r = ui.selectable_label(sel, RichText::new(k.label).strong()).on_hover_text(k.about);
@@ -937,7 +1016,19 @@ impl App {
             if ui.selectable_label(false, "Browse for a file...").clicked() {
                 browse = true;
             }
+            if slot == Slot::C && current.is_some() {
+                clear = ui.add_enabled(!self.is_loading(Slot::C), egui::Button::new("Clear C")).clicked();
+            }
         });
+        if let Some(d) = current {
+            menu.response.on_hover_text(d.path.display().to_string());
+        }
+        if let Some(other) = switch {
+            self.swap_sources(slot, other);
+        }
+        if clear {
+            self.set_third_source(None);
+        }
         if let Some(p) = pick {
             if slot == Slot::Inspect {
                 self.inspect_path = p.clone();
@@ -949,7 +1040,7 @@ impl App {
         }
     }
 
-    fn playback(&mut self, ui: &mut egui::Ui, docs: [Option<&Doc>; 2]) {
+    fn playback<const N: usize>(&mut self, ui: &mut egui::Ui, docs: [Option<&Doc>; N]) {
         let mut clips = Vec::new();
         for name in docs.into_iter().flatten().flat_map(Doc::playable_clips) {
             if !clips.contains(&name) { clips.push(name); }
@@ -1052,7 +1143,7 @@ impl App {
             },
             (None, _) => "Rest pose".into(),
         };
-        let tex = d.tex_size().map(|s| format!(" · {} textures", if s[0] >= 4096 { "4K".into() } else { format!("{}", s[0]) })).unwrap_or_default();
+        let tex = d.tex_size().map(|[width, height]| format!(" · {width}×{height} atlas")).unwrap_or_default();
         format!("{size} · {pose}{tex}")
     }
 
@@ -1060,36 +1151,34 @@ impl App {
 
     fn compare_page(&mut self, ctx: &egui::Context) {
         let has_b = self.b.is_some() || self.is_loading(Slot::B);
-        if has_b {
+        if has_b && self.compare_details {
             egui::SidePanel::right("changes").default_width(360.0).min_width(300.0).max_width(520.0).resizable(true).frame(egui::Frame::new().fill(theme::PANEL).inner_margin(Margin::same(12))).show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.changes_panel(ui, ctx));
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::same(14))).show(ctx, |ui| {
             // Row 1: files.
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("Compare").family(FontFamily::Name("strong".into())).size(22.0));
-                ui.add_space(16.0);
-                badge(ui, "A", theme::A_COLOR);
-                let a = self.a.clone();
-                self.file_picker(ui, ctx, Slot::A, a.as_ref());
-                if ui.add_enabled(self.a.is_some() && self.b.is_some(), egui::Button::new("Swap")).on_hover_text("Swap A and B").clicked() {
-                    std::mem::swap(&mut self.a, &mut self.b);
-                    self.diff = None;
-                    self.reframe.get_or_insert(self.cam.yaw);
-                }
-                badge(ui, "B", theme::B_COLOR);
-                let b = self.b.clone();
-                self.file_picker(ui, ctx, Slot::B, b.as_ref());
-                if self.b.is_some() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        for (label, yaw, key) in [("Side", SIDE, "S"), ("Back", BACK, "B"), ("Front", FRONT, "F")] {
-                            if ui.button(label).on_hover_text(format!("Turn to the {} view ({key})", label.to_lowercase())).clicked() {
-                                self.reframe = Some(yaw);
-                            }
-                        }
+                for (slot, letter, color) in [
+                    (Slot::A, "A", theme::A_COLOR),
+                    (Slot::B, "B", theme::B_COLOR),
+                    (Slot::C, "C", theme::TEXT),
+                ] {
+                    let source = match slot {
+                        Slot::A => &self.a,
+                        Slot::B => &self.b,
+                        Slot::C => &self.c,
+                        Slot::Inspect => unreachable!(),
+                    }.clone();
+                    ui.horizontal(|ui| {
+                        badge(ui, letter, color);
+                        self.file_picker(ui, ctx, slot, source.as_ref());
                     });
+                }
+                if ui.add_enabled(self.a.is_some() && self.b.is_some() && self.can_swap_sources(),
+                    egui::Button::new("Swap A/B")).clicked() {
+                    self.swap_sources(Slot::A, Slot::B);
                 }
             });
             ui.add_space(6.0);
@@ -1098,13 +1187,34 @@ impl App {
                 self.hint = "Pick a candidate to see what it changed. A is the baseline on the left.".into();
                 return;
             }
-            // Row 2: animation. Row 3: how the views draw.
-            ui.horizontal(|ui| {
-                row_label(ui, "Animation");
-                let (a, b) = (self.a.clone(), self.b.clone());
-                self.playback(ui, [a.as_deref(), b.as_deref()]);
+            ui.horizontal_wrapped(|ui| {
+                row_label(ui, "Layout");
+                if segmented(ui, &mut self.compare_layout, &[
+                    (CompareLayout::SideBySide, "Side by side", "Show A and B in separate panels"),
+                    (CompareLayout::Swipe, "Swipe", "Reveal A and B with a draggable divider"),
+                    (CompareLayout::ThreeWay, "Three-way", "Show A, B and C together"),
+                ]) {
+                    self.compare_details = self.compare_layout == CompareLayout::SideBySide;
+                    if !self.compare_details {
+                        self.show_changes = false;
+                    }
+                }
+                ui.toggle_value(&mut self.compare_details, "A/B details")
+                    .on_hover_text("Show the change report and review tools for A and B");
+                ui.separator();
+                for (label, yaw, key) in [("Front", FRONT, "F"), ("Back", BACK, "B"), ("Side", SIDE, "S")] {
+                    if ui.button(label).on_hover_text(format!("Turn to the {} view ({key})", label.to_lowercase())).clicked() {
+                        self.reframe = Some(yaw);
+                    }
+                }
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                row_label(ui, "Animation");
+                let (a, b, c) = (self.a.clone(), self.b.clone(), self.c.clone());
+                let c = c.as_deref().filter(|_| self.compare_layout == CompareLayout::ThreeWay);
+                self.playback(ui, [a.as_deref(), b.as_deref(), c]);
+            });
+            ui.horizontal_wrapped(|ui| {
                 row_label(ui, "View");
                 self.size_controls(ui);
                 ui.separator();
@@ -1179,127 +1289,6 @@ impl App {
         });
         if let Some(p) = chosen {
             self.load(ctx, Slot::B, p);
-        }
-    }
-
-    fn compare_views(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let (area, _) = ui.allocate_exact_size(ui.available_size(), Sense::hover());
-        let gap = 12.0;
-        let head = 30.0;
-        let half = (area.width() - gap) / 2.0;
-        let rect_a = Rect::from_min_size(area.min + Vec2::new(0.0, head), Vec2::new(half, area.height() - head));
-        let rect_b = Rect::from_min_size(area.min + Vec2::new(half + gap, head), Vec2::new(half, area.height() - head));
-
-        let (Some(a), b) = (self.a.clone(), self.b.clone()) else {
-            ui.put(area, egui::Spinner::new().size(32.0));
-            return;
-        };
-        if let Some(yaw) = self.reframe.take() {
-            let mut c = a.camera(rect_a.width() / rect_a.height().max(1.0), false);
-            c.yaw = yaw;
-            self.cam = c;
-        }
-        let dur = self.playback_duration([Some(&a), b.as_deref()]);
-        self.advance_time(ctx, dur);
-
-        // Headers.
-        for (rect, letter, color, d) in [(rect_a, "A", theme::A_COLOR, Some(&a)), (rect_b, "B", theme::B_COLOR, b.as_ref())] {
-            let hr = Rect::from_min_size(Pos2::new(rect.min.x, area.min.y), Vec2::new(rect.width(), head - 6.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(hr), |ui| {
-                ui.horizontal_centered(|ui| {
-                    badge(ui, letter, color);
-                    match d {
-                        Some(d) => {
-                            ui.label(RichText::new(&d.label).strong().size(15.0));
-                            ui.label(RichText::new(d.file_name()).color(theme::FAINT).size(12.0));
-                        }
-                        None => {
-                            ui.add(egui::Spinner::new().size(14.0));
-                            ui.label(RichText::new("Opening...").color(theme::WEAK));
-                        }
-                    }
-                });
-            });
-        }
-
-        let diff = self.diff.clone();
-        let sel = self.selection;
-        let (show_dead, show_changes) = (self.show_dead, self.show_changes);
-        let diff_id = diff.as_ref().map_or(0, |d| Arc::as_ptr(d) as usize);
-        let tkey = self.tint_key(diff_id);
-        let clip = self.clip.clone();
-        let time = self.time;
-        let sim = self.sim_click.take();
-        let mut hovered: Option<(char, usize, usize)> = None;
-        let mut clicked: Option<Option<u8>> = None;
-
-        for side in ['A', 'B'] {
-            let Some(d) = (if side == 'A' { Some(a.clone()) } else { b.clone() }) else {
-                continue;
-            };
-            let ci = clip.as_deref().and_then(|c| d.clip_index(c));
-            let missing = clip.is_some() && ci.is_none();
-            let mut caption = self.view_caption(&d, missing);
-            let changed = diff.as_ref().map(|v| if side == 'A' { &v.changed_a } else { &v.changed_b });
-            let tint = |mi: usize, ti: usize| -> Option<[u8; 3]> {
-                if show_dead && d.dead[mi][ti] {
-                    return Some(theme::HL_DEAD);
-                }
-                if let Selection::Part(p) = sel {
-                    if d.tri_parts[mi][ti] != p {
-                        return Some(theme::HL_DIM);
-                    }
-                }
-                if show_changes && changed.and_then(|c| c.get(mi)).and_then(|v| v.get(ti)).copied().unwrap_or(false) {
-                    return Some(theme::HL_CHANGED);
-                }
-                None
-            };
-            let (pose_cache, vp, rect) = if side == 'A' { (&mut self.pose_a, &mut self.vp_a, rect_a) } else { (&mut self.pose_b, &mut self.vp_b, rect_b) };
-            let (pose, pose_key) = pose_cache.get(&d, ci, time, &mut caption);
-            let shown = vp.show(
-                ui,
-                rect,
-                egui::Id::new(("view", side)),
-                &mut self.cam,
-                &self.view,
-                Draw { doc: &d, frame: &a, pose, pose_key, tint: &tint, tint_key: tkey, caption, sim_click: if side == 'A' { sim } else { None } },
-            );
-            if let Some((mi, ti)) = shown.hovered {
-                hovered = Some((side, mi, ti));
-            }
-            if let Some((mi, ti)) = shown.clicked {
-                let p = d.tri_parts[mi][ti];
-                clicked = Some((p != 0).then_some(p));
-            } else if shown.clicked_empty {
-                clicked = Some(None);
-            }
-        }
-        if let Some(c) = clicked {
-            self.selection = match c {
-                Some(p) if self.selection == Selection::Part(p) => Selection::None,
-                Some(p) => Selection::Part(p),
-                None => Selection::None,
-            };
-        }
-        self.hint = "Drag to turn · Click a part to light it up on both sides · Space plays the clip · F1 for help".into();
-        if let Some((side, mi, ti)) = hovered {
-            let d = if side == 'A' { &a } else { b.as_ref().unwrap() };
-            let p = d.tri_parts[mi][ti];
-            let name = if p != 0 { self.part_name(p) } else { "no part".into() };
-            let ch = diff.as_ref().map(|v| if side == 'A' { &v.changed_a } else { &v.changed_b }).and_then(|c| c.get(mi)).and_then(|v| v.get(ti)).copied().unwrap_or(false);
-            let mut text = title_case(&name);
-            if ch {
-                text.push_str("  ·  texture changed");
-            }
-            if d.dead[mi][ti] {
-                text.push_str("  ·  dead triangle");
-            }
-            if self.advanced {
-                text.push_str(&format!("  ·  {} tri {ti}", d.model.meshes[mi].name));
-            }
-            hover_tag(ui, &text, if ch { theme::MAGENTA } else { theme::LINE });
-            self.hint = format!("Click to select {}", title_case(&name));
         }
     }
 

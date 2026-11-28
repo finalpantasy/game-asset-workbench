@@ -56,9 +56,15 @@ pub struct Shown {
     pub clicked_empty: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewRegion {
+    pub frame: Rect,
+    pub clip: Rect,
+}
+
 pub struct Draw<'a> {
     pub doc: &'a Doc,
-    /// The model both views are framed on (A), so A and B line up pixel for pixel.
+    /// The shared framing reference, so each model uses the same scale and center.
     pub frame: &'a Doc,
     pub pose: &'a [PosedPrimitive],
     pub pose_key: (Option<usize>, u32),
@@ -70,11 +76,12 @@ pub struct Draw<'a> {
 
 impl Viewport {
     pub fn show(&mut self, ui: &mut egui::Ui, rect: Rect, id: egui::Id, cam: &mut Camera, opts: &ViewOpts, d: Draw) -> Shown {
-        let ppp = ui.ctx().pixels_per_point();
         let resp = ui.interact(rect, id, Sense::click_and_drag());
-        let aspect = (rect.width() / rect.height().max(1.0)).max(0.05);
+        Self::control_camera(ui, &resp, cam, opts);
+        self.paint(ui, ViewRegion { frame: rect, clip: rect }, &resp, cam, opts, d)
+    }
 
-        // Interaction on the shared camera.
+    pub fn control_camera(ui: &egui::Ui, resp: &egui::Response, cam: &mut Camera, opts: &ViewOpts) {
         if resp.dragged() {
             let dlt = resp.drag_delta();
             cam.yaw -= dlt.x * 0.01;
@@ -86,6 +93,12 @@ impl Viewport {
                 cam.zoom((1.0 - s * 0.002).clamp(0.5, 2.0));
             }
         }
+    }
+
+    pub fn paint(&mut self, ui: &mut egui::Ui, region: ViewRegion, resp: &egui::Response, cam: &Camera, opts: &ViewOpts, d: Draw) -> Shown {
+        let rect = region.frame;
+        let ppp = ui.ctx().pixels_per_point();
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.05);
 
         // Render buffer: physical pixels for close-up; the game's pixel count for field and battle.
         let (buf, rcam, smooth_display) = match opts.game_px() {
@@ -114,7 +127,7 @@ impl Viewport {
             let topt = if smooth_display { egui::TextureOptions::LINEAR } else { egui::TextureOptions::NEAREST };
             match &mut self.tex {
                 Some(t) => t.set(img, topt),
-                None => self.tex = Some(ui.ctx().load_texture(format!("view-{id:?}"), img, topt)),
+                None => self.tex = Some(ui.ctx().load_texture(format!("view-{:?}", resp.id), img, topt)),
             }
             self.pick = f.pick;
             self.buf = buf;
@@ -122,7 +135,7 @@ impl Viewport {
         }
 
         // Where the buffer is drawn.
-        let painter = ui.painter_at(rect);
+        let painter = ui.painter_at(region.clip);
         painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(0x12, 0x14, 0x18));
         let draw = if opts.actual && opts.game_px().is_some() {
             Rect::from_center_size(rect.center(), Vec2::new(buf[0] as f32, buf[1] as f32) / ppp)
@@ -136,7 +149,7 @@ impl Viewport {
         painter.rect_stroke(rect, CornerRadius::same(10), Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
 
         let pick_at = |p: Pos2| -> Option<(usize, usize)> {
-            if !draw.contains(p) {
+            if !draw.contains(p) || !region.clip.contains(p) {
                 return None;
             }
             let x = (((p.x - draw.min.x) / draw.width()) * buf[0] as f32) as usize;
@@ -149,13 +162,14 @@ impl Viewport {
         let hovered = resp.hover_pos().and_then(pick_at);
         let mut click_pos = if resp.clicked() { resp.interact_pointer_pos() } else { None };
         if let Some((fx, fy)) = d.sim_click {
-            click_pos = Some(Pos2::new(draw.min.x + fx * draw.width(), draw.min.y + fy * draw.height()));
+            let point = Pos2::new(draw.min.x + fx * draw.width(), draw.min.y + fy * draw.height());
+            click_pos = region.clip.contains(point).then_some(point);
         }
         let clicked = click_pos.and_then(pick_at);
 
         if !d.caption.is_empty() {
             let g = painter.layout_no_wrap(d.caption.clone(), FontId::proportional(12.5), theme::WEAK);
-            let r = Rect::from_min_size(rect.left_bottom() + Vec2::new(10.0, -g.size().y - 16.0), g.size() + Vec2::new(14.0, 8.0));
+            let r = Rect::from_min_size(region.clip.left_bottom() + Vec2::new(10.0, -g.size().y - 16.0), g.size() + Vec2::new(14.0, 8.0));
             painter.rect_filled(r, CornerRadius::same(6), Color32::from_black_alpha(150));
             painter.galley(r.min + Vec2::new(7.0, 4.0), g, theme::WEAK);
         }

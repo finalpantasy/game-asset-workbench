@@ -92,6 +92,8 @@ gaw view candidate.glb --part belt-band --touch --reuse --screenshot inspect.png
 gaw pattern character.glb --out-dir NEW_FOLDER --size 4096
 ```
 
+In Compare, load A and B, then add another GLB in C. Choose **Side by side**, **Swipe**, or **Three-way**. Use the A or B file menu to switch in an open model. [Compare layouts](skills/gaw/references/inspect.md#compare-layouts)
+
 Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up, F/B/S turn the camera, D toggles dead triangles, C toggles changes, T and U toggle Touch and Reuse on Inspect, Ctrl+O opens a file, F1 opens Help.
 
 ## Commands

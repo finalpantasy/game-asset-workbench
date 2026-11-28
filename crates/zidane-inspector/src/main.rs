@@ -57,7 +57,8 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 
   gaw [view] [file.glb] [--parts DIR] [--part NAME] [--screenshot out.png]
       Opens the window. With a file it opens Inspect, without one it opens Compare.
-      Window options: --page inspect|compare|swap|mark|terrain|references, --a FILE, --b FILE, --clip NAME, --time SEC,
+      Window options: --page inspect|compare|swap|mark|terrain|references, --a FILE, --b FILE, --c FILE, --clip NAME, --time SEC,
+        --compare-layout side-by-side|swipe|three-way,
       Inspect and Compare can play and scrub rigid, skinned, and morph position animation.
       --size field|battle|close, --advanced, --changes, --dead, --tol N.
       Safe swap page: --page swap [--image NAME | --image-index INDEX] [--png painted.png]
@@ -187,7 +188,7 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
 file.glb defaults to the stock export; --parts defaults to the UV kit's parts folder.";
 
 const VALUE_OPTS: &[&str] = &[
-    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
+    "--out", "--part", "--parts", "--size", "--yaw", "--screenshot", "--coverage", "--pitch", "--click-model", "--page", "--a", "--b", "--c", "--compare-layout", "--clip", "--time", "--tol", "--region", "--review-export", "--review-deform",
     "--texture", "--image", "--image-index", "--clip-index", "--png", "--mask", "--out-dir", "--blender", "--check", "--relayout", "--keep-stock",
     "--at", "--strength", "--fit", "--defringe", "--source-sample", "--patch-sample", "--patch-source", "--patch-image", "--patch-out",
     "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",

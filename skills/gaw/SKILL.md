@@ -22,6 +22,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Find a field by actor or backdrop and identify its stock models | `ffix search`, `ffix field` | `references/ff9.md` |
 | Find a stock FFIX model, its reference sheet and metadata by game ID or GEO key | `ffix model` | `references/ff9.md` |
 | Review a candidate against stock or fail a build on selected changes | `compare A.glb B.glb` | `references/inspect.md` |
+| Rotate three models together or swipe between two open sources | `view --page compare` | `references/inspect.md` (Compare layouts) |
 | Check two export folders for changed, missing or unreadable GLBs | `compare-tree` | `references/inspect.md` |
 | Identify models by sight or find the GLB behind a thumbnail | `contact-sheet` | `references/inspect.md` |
 | Inventory a folder of GLBs before choosing which models to inspect | `inventory` | `references/inspect.md` |
