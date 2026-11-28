@@ -414,15 +414,15 @@ pub fn render(
                     matched_lab[1] - a * gain,
                     matched_lab[2] + b * gain,
                 ]);
-                // Scale the additional correction by coverage to keep soft mask edges soft.
-                *old = composite(matched, color.map(|c| c / 255.0), alpha, source.sixteen_bit);
+                // The measured color already includes mask and replacement coverage.
+                *old = composite(matched, color.map(|c| c / 255.0), 1.0, source.sixteen_bit);
                 purple_drift.locally_corrected_pixels += u64::from(*old != matched);
             }
         }
         purple_map.put_pixel(
             x,
             y,
-            purple_drift.measure(base_lab, &before, old, left + x, top + y),
+            purple_drift.measure(base_lab, &before, old, [left + x, top + y], alpha < 1.0),
         );
         active += 1;
         changed += u64::from(*old != base);

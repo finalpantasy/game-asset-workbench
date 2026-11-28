@@ -10,7 +10,7 @@ In **Scene Patch**, load the source and replacement PNGs, set the patch's top-le
 
 The desktop resizes its current mask when you set a placed size. Strength runs from the patch's original color at 0 to a median CIE Lab chroma match at 1, sampled from opaque pixels where the mask has at least half coverage. For a new object or different lighting, enter matching material rectangles in **Choose color samples** as X, Y, width, and height in the input images, with lightness preserved where the sRGB correction fits the gamut.
 
-After previewing, open **Purple drift** to see remaining hotspots in orange. The counts compare the fitted blend before color matching with the final result. Keep reduction at 0 when adding deliberately purple paint. Registration matters because the check compares the same coordinates in both images.
+After previewing, open **Purple drift** to see remaining pink or purple shifts in orange. The counts compare the fitted blend before color matching with the final result. Feathered counts show the subset at partial mask weight or replacement alpha. Purple reduction works on the visible blended color and retains its lightness within the sRGB gamut. Keep reduction at 0 when adding deliberately purple paint. Registration matters because the check compares the same coordinates in both images.
 
 Export to a new folder for `scene.png`, the editable `mask.png`, and `scene-patch.json` with settings and readback results. `purple-drift.png` maps remaining hotspots in placed patch coordinates. The report gives their bounding rectangle in full-scene coordinates.
 

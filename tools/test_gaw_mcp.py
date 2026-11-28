@@ -340,8 +340,8 @@ class McpTest(unittest.TestCase):
             self.assertEqual(set(answer["artifacts"]), {
                 "matched/scene.png", "matched/mask.png", "matched/scene-patch.json", "matched/purple-drift.png",
             })
-            # The feathered pixel remains below the visible-purple threshold.
-            self.assertEqual(report["purple_drift"]["before_pixels"], 3)
+            self.assertEqual(report["purple_drift"]["before_pixels"], 4)
+            self.assertEqual(report["purple_drift"]["before_feathered_pixels"], 1)
             self.assertEqual(report["purple_drift"]["after_pixels"], 0)
             for i in (2, 3, 4):
                 self.assertTrue(replies[i]["result"]["isError"], replies[i])
@@ -356,9 +356,14 @@ class McpTest(unittest.TestCase):
             stone = [132, 98, 67, 255]
             purple = [175, 76, 145, 255]
             green = [50, 132, 60, 255]
-            png(root / "base.png", 6, stone + stone + purple + stone, 4, 1)
-            png(root / "repaint.png", 6, purple + green + purple + purple, 4, 1)
-            png(root / "mask.png", 0, [255, 255, 255, 0], 4, 1)
+            fringe = [244, 0, 244, 255]
+            warm_stone = [143, 101, 69, 255]
+            rose_cast = [166, 89, 111, 255]
+            rust = [178, 72, 40, 255]
+            png(root / "base.png", 6, stone + stone + purple + stone * 3 + warm_stone * 2, 8, 1)
+            png(root / "repaint.png", 6,
+                purple + green + purple + purple + fringe + [*fringe[:3], 102] + rose_cast + rust, 8, 1)
+            png(root / "mask.png", 0, [255, 255, 255, 0, 102, 255, 255, 255], 8, 1)
             job = dict(source="base.png", patch="repaint.png", mask="mask.png", strength=0)
             replies = self.exchange(root, [
                 call(1, "gaw_scene_patch", output="raw", **job),
@@ -366,10 +371,12 @@ class McpTest(unittest.TestCase):
             ], NATIVE)
             raw = replies[1]["result"]["structuredContent"]["report"]["purple_drift"]
             corrected = replies[2]["result"]["structuredContent"]["report"]["purple_drift"]
-            self.assertEqual((raw["before_pixels"], raw["after_pixels"]), (1, 1))
-            self.assertEqual(raw["after_bounds"], [0, 0, 1, 1])
-            self.assertEqual((corrected["before_pixels"], corrected["after_pixels"]), (1, 0))
-            self.assertEqual(corrected["locally_corrected_pixels"], 1)
+            self.assertEqual((raw["before_pixels"], raw["after_pixels"]), (4, 4))
+            self.assertEqual(raw["after_bounds"], [0, 0, 7, 1])
+            self.assertEqual((corrected["before_pixels"], corrected["after_pixels"]), (4, 0))
+            self.assertEqual((raw["before_feathered_pixels"], raw["after_feathered_pixels"]), (2, 2))
+            self.assertEqual((corrected["before_feathered_pixels"], corrected["after_feathered_pixels"]), (2, 0))
+            self.assertEqual(corrected["locally_corrected_pixels"], 4)
 
     @unittest.skipUnless(NATIVE and BLENDER, "Set GAW_TEST_BIN and GAW_TEST_BLENDER")
     def test_character_layer_check_distinguishes_rest_and_animated_crossings(self):

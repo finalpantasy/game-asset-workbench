@@ -498,6 +498,10 @@ impl PatchPage {
                     let drift = &report.purple_drift;
                     ui.label(format!("Purple drift: {} → {} px", drift.before_pixels, drift.after_pixels))
                         .on_hover_text("Counts compare the fitted blend before color correction and the finished result with the original.");
+                    if drift.before_feathered_pixels > 0 || drift.after_feathered_pixels > 0 {
+                        ui.label(format!("Feathered pixels: {} → {}", drift.before_feathered_pixels, drift.after_feathered_pixels))
+                            .on_hover_text("Purple drift on pixels with partial mask weight or replacement alpha.");
+                    }
                 }
                 if let Some(saved) = &self.saved {
                     ui.label("Exported and verified").on_hover_text(saved.display().to_string());

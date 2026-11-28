@@ -54,7 +54,7 @@ Use `gaw_scene_patch` to review a generated replacement against the original sce
 }
 ```
 
-Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB within 0 to 64 input pixels. `purple_strength` reduces local purple drift from 0 to 1 and defaults to 0. The export includes a drift map, before and after counts, and checks for preserved source alpha and unmasked pixels. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
+Optional `source_sample` and `patch_sample` are `X,Y,width,height` rectangles in the input images, before fitting. `defringe` cleans nearby partial-alpha RGB within 0 to 64 input pixels. `purple_strength` reduces local purple drift from 0 to 1 and defaults to 0. The export includes a drift map, counts before and after correction, and checks for preserved source alpha and unmasked pixels. The report fields `before_feathered_pixels` and `after_feathered_pixels` count drift at partial mask weight or replacement alpha. [Desktop controls and CLI](../skills/gaw/references/scene-patch.md)
 
 ## Rigging and character export
 
