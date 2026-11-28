@@ -10,7 +10,7 @@ import re
 import sys
 
 
-from vfx_physics import floor_segments, position_at
+from vfx_physics import appearance_at, floor_segments, position_at
 
 ROOT = Path(__file__).resolve().parent
 MAX_PARTICLES = 4096
@@ -49,7 +49,63 @@ def interval(obj, low, high, name):
     return [scalar(low_value, low, high, name), scalar(high_value, low_value, high, name)]
 
 
+def vortex_preset():
+    def emit_track(radius, height, phase, direction):
+        return [[i / 24 * 1.65,
+                 radius * math.cos(phase + direction * i * math.tau / 24),
+                 height + i * .75 / 24,
+                 radius * math.sin(phase + direction * i * math.tau / 24)]
+                for i in range(25)]
+
+    swell = {"size": [[0, .24], [.22, 1], [.62, .8], [1, .06]],
+             "opacity": [[0, 0], [.17, .44], [.63, .27], [1, 0]]}
+    bands = []
+    for index, (radius, turn, color) in enumerate([
+        (1.05, .68, ["#8bfff0", "#18a3f2"]),
+        (.92, .83, ["#d0f7ff", "#2368f1"]),
+        (.65, -.81, ["#edb2ff", "#9d3bff"]),
+    ]):
+        bands.append(dict(
+            name=f"spiral-ribbon-{index + 1}", duration=1.65, rate=43, size=.036,
+            track=emit_track(radius, .20 + index * .26, index * 2.1, 1 if turn > 0 else -1),
+            radius=.12, velocity=[0, .43, 0], speed=[.03, .36], life=[.56, .98],
+            drag=.85, style="ribbon", color=color, trail=.32,
+            vortex={"center": [0, 0], "turns": turn, "decay": .46}, envelope=swell,
+        ))
+    core = dict(
+        name="luminous-core", duration=1.85, rate=40, position=[0, .78, 0], radius=.32,
+        velocity=[0, .38, 0], speed=[.06, .22], life=[.55, .9], style="glow", size=.24,
+        color=["#aafaff", "#354cd1"],
+        envelope={"size": [[0, .6], [.63, 1.15], [1, 1.4]],
+                  "opacity": [[0, 0], [.22, .24], [.74, .14], [1, 0]]},
+    )
+    sparks = dict(
+        name="escaping-embers", start=.31, duration=1.4, rate=37, position=[0, 1.03, 0],
+        radius=.61, velocity=[0, .51, 0], speed=[.21, 1.08], life=[.4, .88], size=.024,
+        color=["#fff4bf", "#ed91ff"], drag=.7, trail=.087,
+        vortex={"center": [0, 0], "turns": .55, "decay": 1.1},
+        envelope={"opacity": [[0, 0], [.14, .9], [.57, .8], [1, 0]]},
+    )
+    flash = dict(
+        name="closing-flash", start=1.76, duration=0, burst=7, position=[0, 1.24, 0],
+        radius=.17, velocity=[0, .16, 0], speed=[0, .25], life=[.36, .51],
+        color=["#fff5e5", "#5e40ee"], size=.33, style="glow",
+        envelope={"size": [[0, .23], [.15, 1], [1, 1.6]], "opacity": [[0, 0], [.13, .63], [1, 0]]},
+    )
+    pulse = dict(
+        name="opening-wave", start=.12, duration=0, burst=1, position=[0, .16, 0],
+        style="ring", size=1.2, life=[.9, .9], color=["#81f3ff", "#327af3"],
+        envelope={"size": [[0, .08], [.44, .67], [1, 1.3]],
+                  "opacity": [[0, 0], [.12, .55], [.44, .24], [1, 0]]},
+    )
+    close = {**pulse, "name": "closing-wave", "start": 1.78, "life": [.7, .7],
+             "color": ["#ebafff", "#6962f6"]}
+    return dict(schema_version=1, seed=8493, duration=2.8, emitters=[pulse, core, *bands, sparks, flash, close])
+
+
 def preset(name):
+    if name == "vortex":
+        return vortex_preset()
     spark = dict(
         name="staff-sparks", start=0, duration=0.86, rate=84,
         track=[[0, -1.8, 0.1, 0], [0.30, -1, 1.35, 0], [0.53, 0.2, 1.1, 0],
@@ -84,7 +140,7 @@ def preset(name):
 def validate_emitter(raw, effect_duration):
     required = {"name", "duration", "life", "color", "size"}
     if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - (
-        required | DEFAULTS.keys() | {"track", "floor"}
+        required | DEFAULTS.keys() | {"track", "floor", "vortex", "envelope"}
     ):
         raise ValueError("Each emitter needs name, duration, life, color, and size. Check unknown fields.")
     layer = {**DEFAULTS, **raw}
@@ -105,8 +161,8 @@ def validate_emitter(raw, effect_duration):
     vector(layer["gravity"], 1000, f"{name} gravity")
     interval(layer["speed"], 0, 1000, f"{name} speed")
     interval(layer["life"], 0.01, 8, f"{name} life")
-    if layer["style"] not in ("spark", "glow") or layer["blend"] not in ("add", "alpha"):
-        raise ValueError(f"{name} style must be spark or glow and blend must be add or alpha")
+    if layer["style"] not in ("spark", "glow", "ribbon", "ring") or layer["blend"] not in ("add", "alpha"):
+        raise ValueError(f"{name} style must be spark, glow, ribbon, or ring and blend must be add or alpha")
     if "floor" in raw:
         floor = raw["floor"]
         if not isinstance(floor, dict) or floor.keys() != {"height", "restitution", "friction"}:
@@ -114,6 +170,16 @@ def validate_emitter(raw, effect_duration):
         scalar(floor["height"], -1000, 1000, f"{name} floor height")
         scalar(floor["restitution"], 0, 1, f"{name} floor restitution")
         scalar(floor["friction"], 0, 1, f"{name} floor friction")
+    if "vortex" in layer:
+        vortex = layer["vortex"]
+        if not isinstance(vortex, dict) or vortex.keys() != {"center", "turns", "decay"}:
+            raise ValueError(f"{name} vortex needs center, turns, and decay")
+        for coordinate in values(vortex["center"], 2, f"{name} vortex center"):
+            scalar(coordinate, -1000, 1000, f"{name} vortex coordinate")
+        scalar(vortex["turns"], -12, 12, f"{name} vortex turns per second")
+        scalar(vortex["decay"], 0, 20, f"{name} vortex decay")
+    if "envelope" in layer:
+        validate_envelope(layer["envelope"], name)
     colors = values(layer["color"], 2, f"{name} color")
     if any(not isinstance(color, str) or not re.fullmatch(r"#[a-fA-F0-9]{6}", color) for color in colors):
         raise ValueError(f"{name} colors must use #RRGGBB")
@@ -132,6 +198,25 @@ def validate_emitter(raw, effect_duration):
         if track[0][0] != 0 or track[-1][0] != duration:
             raise ValueError(f"{name} track must start at zero and end at its emission duration")
     return layer
+
+
+def validate_envelope(envelope, name):
+    if not isinstance(envelope, dict) or not envelope or envelope.keys() - {"size", "opacity"}:
+        raise ValueError(f"{name} envelope needs a size or opacity curve")
+    for channel, points in envelope.items():
+        label = f"{name} {channel} envelope"
+        if not isinstance(points, list) or not 2 <= len(points) <= 16:
+            raise ValueError(f"{label} needs 2–16 keys")
+        previous = -1
+        for point in points:
+            age, strength = values(point, 2, label)
+            scalar(age, 0, 1, f"{label} age")
+            scalar(strength, 0, 4 if channel == "size" else 1, f"{label} value")
+            if age <= previous:
+                raise ValueError(f"{label} times must increase")
+            previous = age
+        if points[0][0] != 0 or points[-1][0] != 1:
+            raise ValueError(f"{label} must cover normalized age 0 through 1")
 
 
 def track_sample(layer, when):
@@ -194,7 +279,8 @@ def compile_effect(recipe):
             particles.append(particle)
     if not particles:
         raise ValueError("Set an emission rate or a burst count")
-    style = [{key: layer[key] for key in ("name", "style", "blend", "color", "trail")} for layer in layers]
+    style_keys = ("name", "style", "blend", "color", "trail", "vortex", "envelope")
+    style = [{key: layer[key] for key in style_keys if key in layer} for layer in layers]
     return dict(schema_version=1, duration=end, layers=style, particles=particles)
 
 
@@ -213,10 +299,14 @@ def review(effect, time, emitter):
         life = particle["life"]
         ages = [life * portion for portion in (0, 0.25, 0.5, 0.75, 1)]
         ages.extend(segment["age"] for segment in particle.get("flight", ()))
+        layer = effect["layers"][particle["layer"]]
+        if layer.get("vortex"):
+            ages.extend(life * i / 24 for i in range(1, 24))
         for age in ages:
-            for axis, coord in enumerate(position_at(particle, age)):
-                low[axis] = min(low[axis], coord - particle["size"])
-                high[axis] = max(high[axis], coord + particle["size"])
+            size, _ = appearance_at(particle, age, layer)
+            for axis, coord in enumerate(position_at(particle, age, layer.get("vortex"))):
+                low[axis] = min(low[axis], coord - size)
+                high[axis] = max(high[axis], coord + size)
     report = {"duration": duration, "particle_count": len(particles), "peak_active": peak,
               "sampled_bounds": [low, high],
               "floor_contacts": sum(p.get("floor_contacts", 0) for p in particles)}
@@ -232,10 +322,16 @@ def review(effect, time, emitter):
         selected = [(i, p, age) for i, p, age in active if emitter in (None, names[p["layer"]])]
         report["sample"] = {
             "time": time, "emitter": emitter, "active_count": len(active), "sampled_layer_count": len(selected),
-            "particles": [{"index": i, "emitter": names[p["layer"]], "position": position_at(p, age)}
+            "particles": [sample_report(i, p, age, effect["layers"][p["layer"]])
                           for i, p, age in selected[:32]],
         }
     return report
+
+
+def sample_report(index, particle, age, layer):
+    size, opacity = appearance_at(particle, age, layer)
+    return {"index": index, "emitter": layer["name"],
+            "position": position_at(particle, age, layer.get("vortex")), "size": size, "opacity": opacity}
 
 
 def runtime_source(effect):
@@ -247,7 +343,21 @@ def runtime_source(effect):
             data.extend([segment["age"], *segment["origin"], *segment["velocity"], segment["gravity_y"]])
         rows.append('        "' + ",".join(map(str, data)) + '",')
     template = (ROOT / "vfx_particles.cs").read_text(encoding="utf-8")
-    return template.replace("/* PARTICLE_ROWS */", "\n".join(rows))
+    output = template.replace("/* PARTICLE_ROWS */", "\n".join(rows))
+
+    def packed(numbers):
+        return '        "' + ",".join(map(str, numbers)) + '",'
+
+    layer_rows = {"VORTEX": [], "SIZE": [], "OPACITY": []}
+    for layer in effect["layers"]:
+        vortex = layer.get("vortex")
+        layer_rows["VORTEX"].append(packed([*vortex["center"], vortex["turns"], vortex["decay"]] if vortex else []))
+        for channel in ("size", "opacity"):
+            points = layer.get("envelope", {}).get(channel, [])
+            layer_rows[channel.upper()].append(packed([value for pair in points for value in pair]))
+    for channel, entries in layer_rows.items():
+        output = output.replace(f"/* {channel}_ROWS */", "\n".join(entries))
+    return output
 
 
 def write_bundle(recipe, output, time, emitter):
@@ -281,7 +391,7 @@ def read_recipe(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--preset", choices=["sparks", "aura", "burst", "cast"])
+    source.add_argument("--preset", choices=["sparks", "aura", "burst", "cast", "vortex"])
     source.add_argument("--recipe", type=Path)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--time", type=float, help="Report particle positions at a time in seconds")

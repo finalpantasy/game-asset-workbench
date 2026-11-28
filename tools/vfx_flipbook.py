@@ -101,13 +101,13 @@ def json_bytes(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--preset", choices=["sparks", "aura", "burst", "cast"])
+    source.add_argument("--preset", choices=["sparks", "aura", "burst", "cast", "vortex"])
     source.add_argument("--recipe", type=Path)
     parser.add_argument("--out-dir", type=Path, required=True)
     parser.add_argument("--fps", type=int, default=24)
     parser.add_argument("--size", type=int, default=192)
     parser.add_argument("--columns", type=int, default=8)
-    parser.add_argument("--view", choices=["xy", "zy", "xz"], default="xy")
+    parser.add_argument("--view", choices=["xy", "zy", "xz", "3q"], default="xy")
     args = parser.parse_args()
     try:
         if not 1 <= args.fps <= 60 or not 16 <= args.size <= 512 or not 1 <= args.columns <= 32:

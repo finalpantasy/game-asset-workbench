@@ -542,6 +542,34 @@ class McpTest(unittest.TestCase):
             self.assertTrue(replies[6]["result"]["isError"])
             self.assertFalse((root / "wrong-layer").exists())
 
+    def test_vfx_vortex_and_envelopes_follow_particle_age(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            layer = {
+                "name": "orbit", "duration": 0, "burst": 1, "position": [1, 0, 0],
+                "life": [1, 1], "color": ["#99fff2", "#5553ff"], "size": 0.1,
+                "style": "ribbon", "trail": 0.24,
+                "vortex": {"center": [0, 0], "turns": 1, "decay": 0},
+                "envelope": {"size": [[0, 1], [0.5, 2], [1, 0]],
+                             "opacity": [[0, 0], [0.5, 1], [1, 0]]},
+            }
+            recipe = {"schema_version": 1, "seed": 1, "duration": 1, "emitters": [layer]}
+            (root / "orbit.json").write_text(json.dumps(recipe), encoding="utf-8")
+            results = self.exchange(root, [
+                call(1, "gaw_vfx_particles", recipe="orbit.json", output="orbit", time=0.25),
+                call(2, "gaw_vfx_particles", preset="vortex", output="showcase"),
+            ])
+            result = results[1]["result"]
+            self.assertFalse(result.get("isError"), result)
+            sample = result["structuredContent"]["report"]["sample"]["particles"][0]
+            for actual, expected in zip(sample["position"], (0, 0, 1)):
+                self.assertAlmostEqual(actual, expected, places=8)
+            self.assertAlmostEqual(sample["size"], 0.15)
+            self.assertAlmostEqual(sample["opacity"], 0.5)
+            demo = results[2]["result"]
+            self.assertFalse(demo.get("isError"), demo)
+            self.assertGreater(demo["structuredContent"]["report"]["particle_count"], 150)
+
     def test_vfx_floor_bounces_then_settles_at_a_stable_time(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -575,6 +603,7 @@ class McpTest(unittest.TestCase):
             replies = self.exchange(root, [
                 call(1, "gaw_vfx_flipbook", preset="cast", fps=0, output="invalid"),
                 call(2, "gaw_vfx_flipbook", preset="cast", fps=8, size=64, columns=4, output="flipbook"),
+                call(3, "gaw_vfx_flipbook", preset="vortex", fps=8, size=64, view="3q", output="vortex-flipbook"),
             ])
             self.assertTrue(replies[1]["result"]["isError"])
             self.assertFalse((root / "invalid").exists())
@@ -588,6 +617,12 @@ class McpTest(unittest.TestCase):
                                                        "time_seconds": 1.375})
             self.assertEqual(struct.unpack_from(">II", (root / "flipbook/pass-01-add.png").read_bytes(), 16),
                              (256, 192))
+            vortex = replies[3]["result"]
+            self.assertFalse(vortex.get("isError"), vortex)
+            vortex_report = vortex["structuredContent"]["report"]
+            self.assertEqual(vortex_report["view"], "3q")
+            self.assertEqual(vortex_report["frame_count"], 23)
+            self.assertIn("closing-wave", vortex_report["passes"][0]["emitters"])
 
     def test_vfx_capture_aligns_recordings_by_combat_outcome(self):
         with TemporaryDirectory() as folder:

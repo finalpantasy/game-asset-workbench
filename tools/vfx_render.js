@@ -1,7 +1,7 @@
 "use strict";
 
 const VfxRender = (() => {
-    const views = {xy: [0, 1], zy: [2, 1], xz: [0, 2]};
+    const views = {xy: [0, 1], zy: [2, 1], xz: [0, 2], "3q": null};
 
     function coefficients(drag, age) {
         const power = drag * age;
@@ -97,8 +97,31 @@ const VfxRender = (() => {
     function point(particle, age, layer) {
         const gravity = layer.gravity ?? [0, 0, 0], drag = layer.drag ?? 0;
         const segment = particle.flight?.findLast(segment => segment.age <= age);
-        if (!segment) return position(particle.origin, particle.velocity, gravity, drag, age);
-        return position(segment.origin, segment.velocity, [gravity[0], segment.gravity_y, gravity[2]], drag, age - segment.age);
+        const p = segment
+            ? position(segment.origin, segment.velocity, [gravity[0], segment.gravity_y, gravity[2]], drag, age - segment.age)
+            : position(particle.origin, particle.velocity, gravity, drag, age);
+        const vortex = layer.vortex;
+        if (!vortex?.turns) return p;
+        const travel = vortex.decay ? -Math.expm1(-vortex.decay * age) / vortex.decay : age;
+        const angle = Math.PI * 2 * vortex.turns * travel;
+        const [cx, cz] = vortex.center, dx = p[0] - cx, dz = p[2] - cz;
+        const cosine = Math.cos(angle), sine = Math.sin(angle);
+        return [cx + dx * cosine - dz * sine, p[1], cz + dx * sine + dz * cosine];
+    }
+
+    function curve(keys, age, fallback) {
+        if (!keys) return fallback;
+        for (let i = 1; i < keys.length; i++) {
+            const [left, a] = keys[i - 1], [right, b] = keys[i];
+            if (age <= right) return a + (b - a) * (age - left) / (right - left);
+        }
+        return keys.at(-1)[1];
+    }
+
+    function appearance(layer, progress) {
+        progress = Math.min(1, Math.max(0, progress));
+        return {size: layer.size * curve(layer.envelope?.size, progress, 1),
+                opacity: curve(layer.envelope?.opacity, progress, (1 - progress) ** 2)};
     }
 
     function bounds(effect) {
@@ -108,6 +131,7 @@ const VfxRender = (() => {
             const drag = layer.drag ?? 0, gravity = layer.gravity ?? [0, 0, 0];
             const flight = particle.flight ?? [{age: 0, origin: particle.origin,
                 velocity: particle.velocity, gravity_y: gravity[1]}];
+            const localLow = [Infinity, Infinity, Infinity], localHigh = [-Infinity, -Infinity, -Infinity];
             for (const [i, segment] of flight.entries()) {
                 const length = (flight[i + 1]?.age ?? particle.life) - segment.age;
                 const force = [gravity[0], segment.gravity_y, gravity[2]];
@@ -119,16 +143,33 @@ const VfxRender = (() => {
                 });
                 for (const age of ages) {
                     position(segment.origin, segment.velocity, force, drag, age).forEach((v, axis) => {
-                        low[axis] = Math.min(low[axis], v - layer.size);
-                        high[axis] = Math.max(high[axis], v + layer.size);
+                        localLow[axis] = Math.min(localLow[axis], v);
+                        localHigh[axis] = Math.max(localHigh[axis], v);
                     });
                 }
+            }
+            if (layer.vortex?.turns) {
+                // Every rotated point lies in the disk enclosing its unrotated XZ bounds.
+                const [x, z] = layer.vortex.center;
+                const radius = Math.hypot(Math.max(Math.abs(localLow[0] - x), Math.abs(localHigh[0] - x)),
+                                          Math.max(Math.abs(localLow[2] - z), Math.abs(localHigh[2] - z)));
+                localLow[0] = x - radius;
+                localHigh[0] = x + radius;
+                localLow[2] = z - radius;
+                localHigh[2] = z + radius;
+            }
+            const maxSize = layer.envelope?.size ? Math.max(...layer.envelope.size.map(key => key[1])) : 1;
+            const radius = layer.size * maxSize * (layer.style === "ribbon" ? 2.4 : 1);
+            for (let axis = 0; axis < 3; axis++) {
+                low[axis] = Math.min(low[axis], localLow[axis] - radius);
+                high[axis] = Math.max(high[axis], localHigh[axis] + radius);
             }
         }
         return [low, high];
     }
 
     function camera(canvas, view, limits, zoom = 1) {
+        if (view === "3q") return angledCamera(canvas, limits, zoom);
         const [a, b] = views[view];
         const [low, high] = limits;
         const scale = Math.min(canvas.width * .77 / Math.max(high[a] - low[a], .25),
@@ -138,10 +179,99 @@ const VfxRender = (() => {
                                         canvas.height / 2 - (p[b] - mid[b]) * scale]};
     }
 
-    function colorOf(colors, fraction, alpha) {
+    function angledCamera(canvas, [low, high], zoom) {
+        // Fixed orthonormal basis, looking down so the wrap around Y remains visible.
+        const right = [Math.cos(Math.PI / 6), 0, -Math.sin(Math.PI / 6)];
+        const tilt = Math.PI / 5;
+        const up = [-Math.sin(Math.PI / 6) * Math.sin(tilt), Math.cos(tilt),
+                    -Math.cos(Math.PI / 6) * Math.sin(tilt)];
+        const mid = low.map((value, i) => (value + high[i]) / 2);
+        const dimensions = high.map((value, i) => value - low[i]);
+        const span = (axis) => axis.reduce((sum, v, i) => sum + Math.abs(v) * dimensions[i], 0);
+        const scale = .77 * zoom * Math.min(canvas.width / Math.max(span(right), .25),
+                                            canvas.height / Math.max(span(up), .25));
+        const projection = (point, axis) => axis.reduce((sum, value, i) => sum + (point[i] - mid[i]) * value, 0);
+        return {scale, project: (point) => [canvas.width / 2 + projection(point, right) * scale,
+                                            canvas.height / 2 - projection(point, up) * scale]};
+    }
+
+    function colorOf(colors, fraction, alpha, white = 0) {
         const c = colors.map((color) => [1, 3, 5].map((i) => Number.parseInt(color.slice(i, i + 2), 16)));
-        const rgb = c[0].map((value, i) => Math.round(value + (c[1][i] - value) * fraction));
+        const rgb = c[0].map((value, i) => Math.round((value + (c[1][i] - value) * fraction) * (1 - white) + 255 * white));
         return "rgba(" + rgb.join(",") + "," + alpha + ")";
+    }
+
+    function ribbonStrip(ctx, points, width, pigment) {
+        const n = points.length - 1;
+        const edges = [[], []];
+        for (let i = 0; i <= n; i++) {
+            const [x, y] = points[i], a = points[Math.max(0, i - 1)], b = points[Math.min(n, i + 1)];
+            const dx = b[0] - a[0], dy = b[1] - a[1];
+            const h = Math.hypot(dx, dy);
+            const radius = width * (.05 + .95 * (i / n) ** .75);
+            const u = h > 1e-5 ? -dy * radius / h : 0;
+            const v = h > 1e-5 ? dx * radius / h : radius;
+            edges[0].push([x + u, y + v]);
+            edges[1].push([x - u, y - v]);
+        }
+        ctx.beginPath();
+        ctx.moveTo(...edges[0][0]);
+        for (const [x, y] of edges[0].slice(1)) ctx.lineTo(x, y);
+        for (const [x, y] of edges[1].reverse()) ctx.lineTo(x, y);
+        ctx.closePath();
+        ctx.fillStyle = pigment;
+        ctx.fill();
+    }
+
+    function drawRibbon(ctx, particle, age, layer, camera, progress, width, opacity) {
+        const start = Math.max(0, age - (layer.trail ?? .037));
+        const segments = 12;
+        const points = Array.from({length: segments + 1}, (_, i) =>
+            camera.project(point(particle, start + (age - start) * i / segments, layer)));
+        const tail = points[0], head = points.at(-1);
+        const length = points.slice(1).reduce((sum, [x, y], i) => sum + Math.hypot(x - points[i][0], y - points[i][1]), 0);
+        if (length < .5) {
+            ctx.fillStyle = colorOf(layer.color, progress, opacity, .35);
+            ctx.beginPath();
+            ctx.arc(...head, width * .5, 0, Math.PI * 2);
+            ctx.fill();
+            return;
+        }
+        const shade = (intensity, white = 0) => {
+            if (Math.hypot(head[0] - tail[0], head[1] - tail[1]) < .5) {
+                return colorOf(layer.color, progress, opacity * intensity * .65, white);
+            }
+            const paint = ctx.createLinearGradient(...tail, ...head);
+            paint.addColorStop(0, colorOf(layer.color, progress, 0, white));
+            paint.addColorStop(.45, colorOf(layer.color, progress, opacity * intensity * .46, white));
+            paint.addColorStop(1, colorOf(layer.color, progress, opacity * intensity, white));
+            return paint;
+        };
+        ribbonStrip(ctx, points, width * 2.2, shade(.075));
+        ribbonStrip(ctx, points, width * 1.24, shade(.21));
+        ribbonStrip(ctx, points, width * .56, shade(.86, .12));
+        ribbonStrip(ctx, points, width * .21, shade(.72, .67));
+    }
+
+    function drawRing(ctx, center, size, camera, color, progress, opacity) {
+        const vertices = 48;
+        ctx.beginPath();
+        for (let i = 0; i < vertices; i++) {
+            const angle = Math.PI * 2 * i / vertices;
+            const profile = 1 + Math.sin(angle * 8 + progress * 9) * (1 - progress) * .021;
+            const [x, y] = camera.project([center[0] + Math.cos(angle) * size * profile, center[1],
+                                            center[2] + Math.sin(angle) * size * profile]);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+        }
+        ctx.closePath();
+        ctx.lineCap = "round";
+        const thickness = Math.max(1, size * camera.scale * .047) * (1 - progress * .55);
+        for (const [width, intensity, white] of [[4, .13, 0], [1.7, .36, .08], [.7, .84, .47]]) {
+            ctx.lineWidth = width * thickness;
+            ctx.strokeStyle = colorOf(color, progress, opacity * intensity, white);
+            ctx.stroke();
+        }
     }
 
     function draw(ctx, effect, time, camera, visible) {
@@ -151,11 +281,18 @@ const VfxRender = (() => {
             if (age < 0 || time >= p.birth + p.life || !visible[p.layer]) continue;
             active++;
             const layer = effect.recipe.emitters[p.layer];
-            const progress = age / p.life, opacity = (1 - progress) ** 2;
-            const width = Math.max(.5, layer.size * camera.scale);
-            const [x, y] = camera.project(point(p, age, layer));
+            const progress = age / p.life;
+            const {size, opacity} = appearance(layer, progress);
+            if (!size || !opacity) continue;
+            const width = Math.max(.5, size * camera.scale);
+            const center = point(p, age, layer);
+            const [x, y] = camera.project(center);
             ctx.globalCompositeOperation = (layer.blend ?? "add") === "add" ? "lighter" : "source-over";
-            if ((layer.style ?? "spark") === "spark") {
+            if (layer.style === "ring") {
+                drawRing(ctx, center, size, camera, layer.color, progress, opacity);
+            } else if (layer.style === "ribbon") {
+                drawRibbon(ctx, p, age, layer, camera, progress, width, opacity);
+            } else if ((layer.style ?? "spark") === "spark") {
                 const [tx, ty] = camera.project(point(p, Math.max(0, age - (layer.trail ?? .037)), layer));
                 ctx.strokeStyle = colorOf(layer.color, progress, opacity);
                 ctx.fillStyle = ctx.strokeStyle;
@@ -294,5 +431,5 @@ const VfxRender = (() => {
         return new Blob([...parts, ...directory, footer.buffer], {type: "application/zip"});
     }
 
-    return {bounds, camera, draw, bake, zip, point, updateFlight};
+    return {bounds, camera, draw, bake, zip, point, updateFlight, appearance};
 })();
