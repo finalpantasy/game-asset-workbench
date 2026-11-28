@@ -64,6 +64,10 @@ Call `gaw_vfx_particles` with `preset` (`sparks`, `aura`, `burst`, or `cast`) or
 
 Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new `output` directory. Optional `fps`, `size`, `columns`, and `view` control the bake. The `view` is `xy`, `zy`, or `xz`. Each ordered blend pass exports a transparent PNG and a manifest with a shared pivot and exact frame timing. Pass a manifest to `gaw_sprite_frames` to use it in Godot.
 
+### FFIX Capture Review
+
+Call `gaw_vfx_capture_review` with a project-relative `stock` capture directory, an optional `candidate`, and a new `output` directory. The report includes recorded cues, HP or status transitions, and a local `review.html`. Set `cue` to choose the opening alignment or use the default shared outcome cue. `encode_video` uses FFmpeg to export full videos from the local raw frames. [Native capture workflow](../skills/gaw-vfx/SKILL.md#review-native-ffix-captures)
+
 ## Rigging and character export
 
 Call `gaw_sculpt` with a project-relative `model`, `recipe`, and new `output` folder. It returns the edited GLB, a replay recipe, and a report covering changed vertices, triangle facing, and preserved asset data. Add `review_clip` and optional `review_samples` to compare before and after edge strain across that animation. The same recipe opens in Mark & Fix. [Brush schema and desktop controls](../skills/gaw/references/mark-and-fix.md#shape-recipes)

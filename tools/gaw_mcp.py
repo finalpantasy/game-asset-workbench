@@ -104,6 +104,11 @@ TOOLS = {
         Field("output", "new_dir", "--out-dir"), *options("int", "fps", "size", "columns"),
         *options("text", "view"),
     ), report_file="flipbook.json"),
+    "gaw_vfx_capture_review": Tool("Index native FFIX capture cues and compare stock and candidate takes.",
+                                   "capture", (), (
+        Field("stock", "dir", "--stock"), Field("candidate", "dir", "--candidate", True),
+        Field("output", "new_dir", "--out-dir"), *options("text", "cue"), *options("bool", "encode-video"),
+    ), report_file="capture-review.json"),
     "gaw_scene_patch": Tool("Fit and color-match a masked PNG replacement, replay paint or clone touchups, and map residual purple drift.",
                             "gaw", ("scene-patch",), (
         Field("source", "file"), Field("patch", "file"), Field("mask", "file", "--mask"),
@@ -549,7 +554,7 @@ def call(name, arguments, config):
     else:
         script = {
             "audio": "audio_review.py", "remaster": "audio_remaster.py",
-            "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py",
+            "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
         if name == "gaw_audio_loop":
