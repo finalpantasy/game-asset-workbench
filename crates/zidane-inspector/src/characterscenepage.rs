@@ -62,6 +62,11 @@ impl SceneDialog {
         self.pending.is_some()
     }
 
+    pub(super) fn saved_blend(&self) -> Option<PathBuf> {
+        let scene = self.result.as_ref()?.as_ref().ok()?;
+        Some(scene.folder.join("character.blend"))
+    }
+
     pub(super) fn error(&self) -> Option<&str> {
         self.result.as_ref()?.as_ref().err().map(String::as_str)
     }

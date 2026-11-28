@@ -34,7 +34,7 @@ mod bundle_tests {
         let root = std::env::temp_dir().join(format!("gaw-script-{}", std::process::id()));
         std::fs::create_dir_all(root.join("tools")).unwrap();
         let exe = root.join("gaw.exe");
-        for name in ["uv_relayout.py", "character_scene.py"] {
+        for name in ["uv_relayout.py", "character_scene.py", "character_layer_check.py"] {
             let script = root.join("tools").join(name);
             assert!(bundled_script(&exe, name).is_none());
             std::fs::write(&script, b"# fixture").unwrap();

@@ -45,7 +45,8 @@ jobs:
           import sys, zipfile
           from pathlib import Path
           native_helpers = (
-              "uv_relayout.py", "face_fit.py", "character_scene.py", "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
+              "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
+              "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
           )
           helpers = [Path("tools") / name for name in native_helpers]
           for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit"):

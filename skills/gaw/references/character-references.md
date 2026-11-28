@@ -50,3 +50,13 @@ gaw character-scene --references refs --body body.glb --hair hair.glb --hair-bon
 ```
 
 For MCP, call `gaw_character_scene` with `references`, `body`, and `output`, plus paths for any parts and `*_bone` fields for rigid bindings. Point GAW to your local Blender executable in the dialog or with `--blender` at launch.
+
+## Review character layers
+
+In **References → Review Blender layers**, choose a saved Blender scene with one armature, a `Body` collection, and at least one `Face`, `Hair`, or `Armor` collection. Leave the action blank for a rest review, or choose an action from the list populated by the first review.
+
+```powershell
+gaw character-layer-check scene/character.blend --clip "Run" --samples 9 --out-dir run-review
+```
+
+`layer-check.json` records findings per pose and layer. `crossings.png` shows front and side projections of the pose with the most new crossings. A crossing is a triangle pair. Silhouette overlap, tangent contact, or containment without a surface intersection can produce zero crossings. Review intended overlaps, and sample more frames when an intersection occurs between poses. When evaluated topology changes, the report marks that pose's affected pairs as unclassified.
