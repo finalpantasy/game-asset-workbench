@@ -763,7 +763,7 @@ process.stdout.write(JSON.stringify(effect));
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 49)
+            self.assertEqual(self.check_tool_schema(root), 51)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),

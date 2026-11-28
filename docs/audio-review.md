@@ -1,5 +1,7 @@
 # Review music loops and compare renders
 
+Use Music Workshop to edit stems, produce measured masters, and hear the loop seam of a bounce. [Mixing and mastering](audio-mix.md)
+
 Use Python 3.12 or newer to run `tools/audio_review.py` and put FFmpeg on PATH for loop review. Both commands print JSON. Install PyMusicLooper and FADtk in separate environments when you need them.
 
 ## Hear the game loop

@@ -1,0 +1,420 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAW Music Workshop</title>
+<style>
+:root { color-scheme: dark; font: 15px system-ui, sans-serif; color: #e9eff7; background: #10151d;
+    --panel: #181f2a; --input: #101721; --line: #35465b; --subtle: #adbed1; --accent: #86dccc; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { max-width: 1340px; margin: 0 auto; padding: 24px; }
+header, .actions, .player-controls, .measurements, .track-header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+header { justify-content: space-between; margin-bottom: 16px; }
+h1, h2, h3, p { margin: 0; }
+h1 { font-size: clamp(1.4rem, 3vw, 2rem); font-weight: 670; }
+h2 { font-size: 1.04rem; }
+h3 { font-size: .95rem; }
+button, input { font: inherit; }
+button, input[type=number], input[type=text] { border: 1px solid var(--line); color: inherit; border-radius: 6px; }
+button { padding: 7px 12px; background: #263448; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+#download { color: #132623; background: var(--accent); border-color: #70cdbb; font-weight: 650; }
+main { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(295px, 1fr); gap: 14px; align-items: start; }
+.panel { padding: 15px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0; }
+.stack { display: grid; gap: 14px; min-width: 0; }
+.player-controls { margin: 12px 0 8px; }
+audio { width: 100%; display: block; min-width: 0; }
+.measurements { margin: 10px 0; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.measurements strong { color: #e9eff7; }
+#mix-reading { min-height: 1.4em; }
+.status { color: var(--subtle); min-height: 1.4em; font-size: .88rem; }
+.track-header { justify-content: space-between; }
+.ruler { display: flex; justify-content: space-between; color: var(--subtle); font-size: .8rem; margin: 12px 0 4px; }
+#tracks { display: grid; gap: 7px; }
+.track { display: grid; grid-template-columns: minmax(86px, 26%) minmax(0, 1fr); gap: 8px; text-align: left; }
+.track-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.track-lane { min-height: 22px; background: #131b26; border-radius: 3px; position: relative; overflow: hidden; }
+.clip { position: absolute; inset: 1px auto 1px 0; min-width: 2px; background: #5c9bad; border-radius: 3px; }
+.clip.quiet { opacity: .35; }
+.clip-head { position: absolute; inset: 0 auto 0 0; width: 1px; background: #eff5fd; }
+.track[aria-pressed=true] .clip { background: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 10px; margin: 10px 0; }
+label { display: flex; align-items: center; gap: 5px; }
+.grid label { display: grid; align-content: start; gap: 4px; }
+.grid .actions label { display: flex; }
+.grid .wide { grid-column: 1 / -1; }
+input[type=number], input[type=text] { min-width: 0; width: 100%; padding: 6px; background: var(--input); }
+input[type=checkbox] { accent-color: var(--accent); }
+details { margin-top: 10px; }
+summary { cursor: pointer; }
+.eq-head, .eq-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0,.7fr) minmax(0,1fr) 32px; gap: 5px; align-items: center; margin: 6px 0; }
+.eq-head { color: var(--subtle); font-size: .8rem; }
+.eq-row button { padding: 3px; }
+.subtle { color: var(--subtle); font-size: .85rem; line-height: 1.4; }
+#master-status[hidden] { display: none; }
+@media (max-width: 810px) { body { padding: 12px; } main { grid-template-columns: 1fr; } }
+</style>
+<header>
+    <h1>Music Workshop</h1>
+    <button id="download">Download session</button>
+</header>
+<main>
+    <div class="stack">
+        <section class="panel" aria-labelledby="bounce-heading">
+            <h2 id="bounce-heading">Last bounce</h2>
+            <div class="player-controls">
+                <button data-audio="premaster" aria-pressed="false">Premaster</button>
+                <button data-audio="master" aria-pressed="true">Master</button>
+                <label><input type="checkbox" id="level-match"> Level match</label>
+            </div>
+            <audio id="audio" controls src="master.wav" preload="metadata" aria-label="Last bounce"></audio>
+            <div class="measurements" id="mix-reading"></div>
+            <p class="status" id="master-status"></p>
+            <details id="seam-row" hidden>
+                <summary>Loop seam</summary>
+                <audio id="seam-audio" controls preload="none" aria-label="Loop seam"></audio>
+            </details>
+        </section>
+        <section class="panel" aria-labelledby="track-heading">
+            <div class="track-header">
+                <h2 id="track-heading">Tracks</h2>
+                <output class="subtle" id="sample-rate"></output>
+            </div>
+            <div class="ruler"><span>0 s</span><span id="timeline-end"></span></div>
+            <div id="tracks"></div>
+            <p class="status" id="change-status" role="status"></p>
+        </section>
+    </div>
+    <div class="stack">
+        <section class="panel" aria-labelledby="clip-heading">
+            <h2 id="clip-heading">Clip</h2>
+            <div class="grid">
+                <label class="wide">Name<input id="track-name" type="text" maxlength="80" required></label>
+                <label>Source in (s)<input id="in_sample" type="number" min="0" step="any" required></label>
+                <label>Source out (s)<input id="out_sample" type="number" min="0" step="any" placeholder="End of source"></label>
+                <label>Timeline start (s)<input id="at_sample" type="number" min="0" step="any" required></label>
+                <label>Gain (dB)<input id="gain_db" type="number" min="-96" max="24" step="any" required></label>
+                <label>Fade in (s)<input id="fade_in_samples" type="number" min="0" step="any" required></label>
+                <label>Fade out (s)<input id="fade_out_samples" type="number" min="0" step="any" required></label>
+                <label>Pan / balance<input id="pan" type="number" min="-1" max="1" step="any" required></label>
+                <div class="actions"><label><input id="mute" type="checkbox"> Mute</label><label><input id="solo" type="checkbox"> Solo</label></div>
+            </div>
+            <div class="actions"><button id="duplicate">Duplicate clip</button><button id="remove">Remove clip</button></div>
+            <details><summary>Clip EQ</summary><div id="clip-eq"></div><button id="add-clip-eq">Add band</button></details>
+        </section>
+        <section class="panel" aria-labelledby="master-heading">
+            <h2 id="master-heading">Mastering</h2>
+            <div class="grid">
+                <label>Target (LUFS)<input id="target_lufs" type="number" min="-35" max="-5" step="any" placeholder="Keep level"></label>
+                <label>Ceiling (dBTP)<input id="max_true_peak_db" type="number" min="-12" max="0" step="any" required></label>
+                <label>Gain (dB)<input id="master-gain" type="number" min="-96" max="24" step="any" required></label>
+            </div>
+            <details><summary>Master EQ</summary><div id="master-eq"></div><button id="add-master-eq">Add band</button></details>
+            <details>
+                <summary>Compressor</summary>
+                <label><input id="compressor" type="checkbox"> Enable compressor</label>
+                <div class="grid" id="compressor-fields" hidden>
+                    <label>Threshold (dB)<input id="threshold_db" type="number" min="-60" max="0" step="any"></label>
+                    <label>Ratio<input id="ratio" type="number" min="1" max="20" step="any"></label>
+                    <label>Attack (ms)<input id="attack_ms" type="number" min="0.01" max="2000" step="any"></label>
+                    <label>Release (ms)<input id="release_ms" type="number" min="0.01" max="9000" step="any"></label>
+                    <label>Makeup (dB)<input id="makeup_db" type="number" min="0" max="24" step="any"></label>
+                </div>
+            </details>
+            <details>
+                <summary>Game loop</summary>
+                <label><input id="loop" type="checkbox"> Set loop range</label>
+                <div class="grid" id="loop-fields" hidden>
+                    <label>Start (s)<input id="start_sample" type="number" min="0" step="any"></label>
+                    <label>End, exclusive (s)<input id="end_sample" type="number" min="0" step="any"></label>
+                </div>
+            </details>
+        </section>
+    </div>
+</main>
+<script id="data" type="application/json"><!-- MIX_DATA --></script>
+<script>
+"use strict";
+const {session, report} = JSON.parse(document.getElementById("data").textContent);
+const $ = id => document.getElementById(id);
+const player = $("audio");
+const rate = session.sample_rate;
+const trackLengths = report.tracks.map(track => track.source_samples);
+const timeFields = ["in_sample", "out_sample", "at_sample", "fade_in_samples", "fade_out_samples"];
+const compDefaults = {threshold_db: -18, ratio: 2, attack_ms: 20, release_ms: 200, makeup_db: 0};
+let active = 0, listen = "master";
+let timelineFrames = report.sample_frames;
+let switching = null;
+
+const seconds = frames => Number((frames / rate).toFixed(6));
+const levels = name => name === "master" ? report.master.delivered_levels : report.premaster;
+const tracked = () => session.tracks[active];
+function changed() {
+    $("change-status").textContent = "Download the edited session and render it to hear these changes.";
+}
+function binding(id, update, redraw = false) {
+    $(id).addEventListener("input", event => {
+        const input = event.target;
+        if (!input.validity.valid) return;
+        update(input);
+        changed();
+        if (redraw) drawTracks();
+    });
+}
+function reading(value, unit) {
+    return value === null ? "Unavailable" : value.toFixed(2) + " " + unit;
+}
+function updatePlayer() {
+    const current = levels(listen);
+    const values = [reading(current.integrated_lufs, "LUFS"), reading(current.true_peak_dbtp, "dBTP"),
+        reading(current.loudness_range_lu, "LU range")];
+    $("mix-reading").replaceChildren(...values.map(value => {
+        const el = document.createElement("strong");
+        el.textContent = value;
+        return el;
+    }));
+    const reference = Math.min(levels("master").integrated_lufs, levels("premaster").integrated_lufs);
+    player.volume = $("level-match").checked && current.integrated_lufs !== null ?
+        Math.min(1, 10 ** ((reference - current.integrated_lufs) / 20)) : 1;
+    for (const button of document.querySelectorAll("[data-audio]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.audio === listen));
+    }
+}
+for (const button of document.querySelectorAll("[data-audio]")) {
+    button.addEventListener("click", () => {
+        if (listen === button.dataset.audio) return;
+        if (!switching) switching = {time: player.currentTime, play: !player.paused};
+        listen = button.dataset.audio;
+        player.src = listen + ".wav";
+        updatePlayer();
+    });
+}
+player.addEventListener("loadedmetadata", () => {
+    if (!switching) return;
+    player.currentTime = Math.min(switching.time, player.duration);
+    if (switching.play) player.play().catch(() => {});
+    switching = null;
+});
+$("level-match").disabled = [levels("master"), levels("premaster")].some(row => row.integrated_lufs === null);
+$("level-match").addEventListener("input", updatePlayer);
+if (report.master.peak_limited) {
+    $("master-status").textContent = "The true-peak ceiling limited the applied gain.";
+} else {
+    $("master-status").hidden = true;
+}
+if (report.loop) {
+    $("seam-row").hidden = false;
+    $("seam-audio").src = "loop-seam.wav";
+}
+updatePlayer();
+
+function playhead() {
+    const percent = 100 * Math.min(1, player.currentTime * rate / timelineFrames);
+    for (const marker of $("tracks").querySelectorAll(".clip-head")) marker.style.left = percent + "%";
+}
+player.addEventListener("timeupdate", playhead);
+function drawTracks() {
+    const ends = session.tracks.map((t, i) => (t.out_sample ?? trackLengths[i]) - t.in_sample + t.at_sample);
+    timelineFrames = Math.max(1, ...ends);
+    $("timeline-end").textContent = seconds(timelineFrames).toFixed(3) + " s";
+    const solo = session.tracks.some(t => t.solo);
+    $("tracks").replaceChildren(...session.tracks.map((track, i) => {
+        const button = document.createElement("button");
+        button.className = "track";
+        button.setAttribute("aria-pressed", String(i === active));
+        const name = document.createElement("span");
+        name.className = "track-name";
+        name.textContent = track.name;
+        name.title = track.name;
+        const lane = document.createElement("span");
+        lane.className = "track-lane";
+        const clip = document.createElement("span");
+        clip.className = "clip";
+        clip.classList.toggle("quiet", track.mute || (solo && !track.solo));
+        clip.style.left = (100 * track.at_sample / timelineFrames) + "%";
+        clip.style.width = (100 * Math.max(0, ends[i] - track.at_sample) / timelineFrames) + "%";
+        const marker = document.createElement("span");
+        marker.className = "clip-head";
+        lane.append(clip, marker);
+        button.append(name, lane);
+        button.addEventListener("click", () => {
+            active = i;
+            showClip();
+            $("tracks").children[i].focus();
+        });
+        return button;
+    }));
+    playhead();
+}
+
+function showClip() {
+    const track = tracked();
+    $("track-name").value = track.name;
+    for (const name of timeFields) $(name).value = track[name] === null ? "" : seconds(track[name]);
+    for (const name of ["gain_db", "pan"]) $(name).value = track[name];
+    for (const name of ["mute", "solo"]) $(name).checked = track[name];
+    $("remove").disabled = session.tracks.length === 1;
+    $("duplicate").disabled = session.tracks.length === 16;
+    showBands("clip", track.eq);
+    drawTracks();
+}
+binding("track-name", input => { tracked().name = input.value; }, true);
+for (const name of timeFields) binding(name, input => {
+    tracked()[name] = input.value === "" ? null : Math.round(input.valueAsNumber * rate);
+}, true);
+for (const name of ["gain_db", "pan"]) binding(name, input => { tracked()[name] = input.valueAsNumber; });
+for (const name of ["mute", "solo"]) binding(name, input => { tracked()[name] = input.checked; }, true);
+$("duplicate").addEventListener("click", () => {
+    session.tracks.splice(active + 1, 0, structuredClone(tracked()));
+    trackLengths.splice(active + 1, 0, trackLengths[active]);
+    active++;
+    tracked().name = tracked().name.slice(0, 75) + " copy";
+    showClip();
+    changed();
+});
+$("remove").addEventListener("click", () => {
+    session.tracks.splice(active, 1);
+    trackLengths.splice(active, 1);
+    active = Math.min(active, session.tracks.length - 1);
+    showClip();
+    changed();
+});
+$("sample-rate").value = rate.toLocaleString("en-US") + " Hz";
+
+function showBands(kind, bands) {
+    const wrapper = $(kind + "-eq");
+    wrapper.replaceChildren();
+    if (bands.length) {
+        const head = document.createElement("div");
+        head.className = "eq-head";
+        for (const text of ["Hz", "Q", "dB"]) {
+            const span = document.createElement("span");
+            span.textContent = text;
+            head.append(span);
+        }
+        wrapper.append(head);
+    }
+    for (const [index, band] of bands.entries()) {
+        const row = document.createElement("div");
+        row.className = "eq-row";
+        for (const [key, label, min, max] of [["frequency_hz", "frequency", 20, rate / 2 - 1],
+            ["q", "Q", .1, 20], ["gain_db", "gain", -24, 24]]) {
+            const input = document.createElement("input");
+            input.type = "number";
+            input.min = min;
+            input.max = max;
+            input.step = "any";
+            input.required = true;
+            input.value = band[key];
+            input.setAttribute("aria-label", kind + " EQ " + (index + 1) + " " + label);
+            input.addEventListener("input", () => {
+                if (!input.validity.valid) return;
+                band[key] = input.valueAsNumber;
+                changed();
+            });
+            row.append(input);
+        }
+        const remove = document.createElement("button");
+        remove.textContent = "×";
+        remove.setAttribute("aria-label", "Remove " + kind + " EQ band " + (index + 1));
+        remove.addEventListener("click", () => {
+            bands.splice(index, 1);
+            showBands(kind, bands);
+            changed();
+        });
+        row.append(remove);
+        wrapper.append(row);
+    }
+    $("add-" + kind + "-eq").disabled = bands.length >= 6;
+}
+for (const kind of ["clip", "master"]) {
+    $("add-" + kind + "-eq").addEventListener("click", () => {
+        const bands = (kind === "clip" ? tracked() : session.master).eq;
+        bands.push({frequency_hz: 1000, q: 1, gain_db: 0});
+        showBands(kind, bands);
+        changed();
+    });
+}
+showClip();
+showBands("master", session.master.eq);
+for (const [id, key] of [["master-gain", "gain_db"], ["target_lufs", "target_lufs"], ["max_true_peak_db", "max_true_peak_db"]]) {
+    $(id).value = session.master[key] ?? "";
+    binding(id, input => { session.master[key] = input.value === "" ? null : input.valueAsNumber; });
+}
+function showCompressor() {
+    const comp = session.master.compressor;
+    $("compressor").checked = Boolean(comp);
+    $("compressor-fields").hidden = !comp;
+    for (const [key, value] of Object.entries(comp ?? compDefaults)) {
+        $(key).value = value;
+        $(key).disabled = !comp;
+        $(key).required = Boolean(comp);
+    }
+}
+binding("compressor", input => {
+    session.master.compressor = input.checked ? {...compDefaults} : null;
+    showCompressor();
+});
+for (const key of Object.keys(compDefaults)) binding(key, input => { session.master.compressor[key] = input.valueAsNumber; });
+showCompressor();
+function showLoop() {
+    $("loop").checked = Boolean(session.loop);
+    $("loop-fields").hidden = !session.loop;
+    for (const key of ["start_sample", "end_sample"]) {
+        $(key).value = session.loop ? seconds(session.loop[key]) : "";
+        $(key).disabled = !session.loop;
+        $(key).required = Boolean(session.loop);
+    }
+}
+binding("loop", input => {
+    session.loop = input.checked ? {start_sample: 0, end_sample: timelineFrames} : null;
+    showLoop();
+});
+for (const key of ["start_sample", "end_sample"]) binding(key, input => { session.loop[key] = Math.round(input.valueAsNumber * rate); });
+showLoop();
+$("download").addEventListener("click", () => {
+    const invalid = document.querySelector("input:invalid");
+    if (invalid) {
+        invalid.closest("details")?.setAttribute("open", "");
+        invalid.reportValidity();
+        return;
+    }
+    const problem = session.tracks.findIndex((track, i) => {
+        const end = track.out_sample ?? trackLengths[i];
+        const length = end - track.in_sample;
+        return !track.name.trim() || length <= 0 || end > trackLengths[i] ||
+            Math.max(track.fade_in_samples, track.fade_out_samples) > length ||
+            track.at_sample + length > rate * 1800;
+    });
+    if (problem !== -1) {
+        active = problem;
+        showClip();
+        $("change-status").textContent = "Check this clip's name, source range, fades, and placement within 30 minutes.";
+        $("tracks").children[problem].focus();
+        return;
+    }
+    const solo = session.tracks.some(track => track.solo);
+    if (!session.tracks.some(track => !track.mute && (!solo || track.solo))) {
+        $("change-status").textContent = "Enable an audible clip before saving.";
+        return;
+    }
+    if (session.loop && (session.loop.end_sample - session.loop.start_sample < 2 ||
+        session.loop.end_sample > timelineFrames)) {
+        $("loop").closest("details").open = true;
+        $("end_sample").focus();
+        $("change-status").textContent = "Set a loop of at least two samples inside the timeline.";
+        return;
+    }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(session, null, 2) + "\n"], {type: "application/json"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "mix-session-edited.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+</script>
+</html>

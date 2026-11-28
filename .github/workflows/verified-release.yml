@@ -47,6 +47,7 @@ jobs:
           native_helpers = (
               "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
               "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
+              "audio_mix.py", "audio_mix.html",
               "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
               "vfx_unity.py", "vfx_unity_mesh.cs",
               "vfx_flipbook.py", "vfx_render.js", "vfx_gpu.js", "vfx_physics.py",
@@ -59,7 +60,7 @@ jobs:
                   path for path in sorted((Path("tools") / folder).iterdir())
                   if path.suffix in {".py", ".ps1", ".md"} and not path.name.startswith("test_")
               )
-          docs = (Path("docs/audio-review.md"), Path("docs/mcp.md"), Path("docs/ffix-fixtures.example.json"),
+          docs = (Path("docs/audio-review.md"), Path("docs/audio-mix.md"), Path("docs/mcp.md"), Path("docs/ffix-fixtures.example.json"),
                   *Path("docs/screenshots").glob("*.png"))
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for src, arc in (('target/release/gaw.exe', 'gaw.exe'),
@@ -84,6 +85,11 @@ jobs:
           bundle=$(cygpath -m "$(mktemp -d)")
           python -m zipfile -e "$ZIP" "$bundle"
           GAW_TEST_BIN="$bundle/gaw.exe" GAW_TEST_SERVER="$bundle/tools/gaw_mcp.py" python tools/test_gaw_mcp.py
+          if ! command -v ffmpeg > /dev/null; then
+            choco install ffmpeg --yes --no-progress
+          fi
+          ffmpeg -version
+          GAW_MIX_TOOLS="$bundle/tools" python tools/test_audio_mix.py
           python "$bundle/tools/prop_portability/make_fixture.py" "$bundle/crate-fixture"
           pwsh -NoProfile -File "$bundle/tools/prop_portability/Verify-Prop.ps1" -Gaw "$bundle/gaw.exe" -Fixture "$bundle/crate-fixture"
 

@@ -317,6 +317,14 @@ TOOLS = {
                                     ("compare",), (
         Field("source", "file"), Field("candidate", "file"), *LOOP,
     ), (0, 2)),
+    "gaw_audio_mix": Tool("Edit and mix stems and bounce a measured stereo master. Supply a session or project-relative stems.",
+                          "mix", ("render",), (
+        Field("session", "file", "--session", True), Field("stems", "strings", "--stem", True),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="mix-report.json"),
+    "gaw_audio_meter": Tool("Measure integrated loudness, loudness range, and true peak.", "mix", ("measure",), (
+        Field("audio", "file"),
+    )),
     "gaw_face_fit_setup": Tool("Create editable facial controls in a new Blender file.", "blender", ("setup",), (
         Field("scene", "file"), Field("output", "new_file"), Field("object", "text", "--object"),
         Field("config", "file", "--config"),
@@ -556,10 +564,12 @@ def call(name, arguments, config):
                    "--python", str(SCRIPTS / "face_fit.py"), "--"]
     else:
         script = {
-            "audio": "audio_review.py", "remaster": "audio_remaster.py",
+            "audio": "audio_review.py", "remaster": "audio_remaster.py", "mix": "audio_mix.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
+        if name == "gaw_audio_mix":
+            argv.extend(["--project-root", str(config.root)])
         if name == "gaw_audio_loop":
             argv.extend(["--pymusiclooper", config.pymusiclooper])
         if name == "gaw_audio_rank":

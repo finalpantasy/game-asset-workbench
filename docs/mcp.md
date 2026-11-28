@@ -21,6 +21,8 @@ Use project-relative paths. Sprite sheet PNGs referenced by a SpriteFrames manif
 
 `tools/list` reports the available tools. It includes texture usage, extraction, masked paint review, swapping, GLB comparison, model reports, UVs, sprites, deformation, FFIX reference lookup, audio review, and Blender facial fitting. The SMRPG catalog has its own MCP server. [SMRPG catalog setup](../skills/gaw/references/smrpg.md)
 
+Use `gaw_audio_mix` to build a stereo mix and master from `stems` or a project-relative `session`, with a new `output` folder. The studio page compares the last bounces and saves edits back to a session. `gaw_audio_meter` reports LUFS, loudness range, and true peak for an audio file. [Music Workshop guide](audio-mix.md)
+
 Call `gaw_texture_paint` with project-relative `source`, `mask`, and `recipe` files and a new `output` folder. The report confirms alpha and mask preservation. Use the returned `painted.png` with `gaw_swap_texture` to place it into a copy of a model. [Stroke schema and desktop workflow](../skills/gaw/references/texture-paint.md)
 
 Call `gaw_texture_uv_mask` with a `model`, `image_index`, raw glTF `mesh_index`, and new `output` folder. Add `primitive_index` to narrow the selection. Pass the exported `atlas.png` and `mask.png` to `gaw_texture_paint`. The report lists the material uses that blocked paint. [UV mask coverage](../skills/gaw/references/texture-paint.md#make-a-mask-from-a-glb)
