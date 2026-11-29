@@ -39,6 +39,16 @@ Use `gaw_character_scene` with the exported `references` folder and a rigged `bo
 
 Use `gaw_character_layer_check` with a saved Blender `scene` and a new `output` folder. Start without a clip to inspect the rest pose and list action names. Repeat with an exact `clip` and optional `samples` from 2 to 24. The report includes per-layer counts and world coordinates for sampled crossings. [Layer review workflow](../skills/gaw/references/character-references.md#review-character-layers)
 
+## Hair
+
+Run `gaw_locks` on the stock model, then pass its `locks.json` to `gaw_lockkit_cards`. Supply a 4096 × 4096 RGBA PNG as `atlas` to reuse painted strands. With `gaw_hair_fit`, compare the cards against the measured `visible.bin` before you graft them. Set `min_cover` to require a coverage percentage. A failed threshold returns the report, map and exit code 1.
+
+For stock cards, run `gaw_cut_cards` with the measurement folder. Use `gaw_grade_cap` with the cut report, stock color sheet, and HD color sheet to grade the scalp and produce `scalp-mask.png`. Turn on `strand_mask` to include smaller hair islands. Pass this mask, the model, and the original `locks.json` to `gaw_strand_paint`. Set `seal_hairline` to close small forehead gaps.
+
+Use `gaw_graft` to replace a part and run compare and deform-check against the base. Use `gaw_defects` or `gaw_closelook` with `oblique_macros` for views beneath the chin, behind both ears, inside the bangs, and above the part. `gaw_gate` applies rules from a project-local gate spec.
+
+The Python hair helpers use NumPy, Pillow, and SciPy. Install them in the Python environment that starts the server with `python -m pip install numpy pillow scipy`. [Hair workflow](../skills/gaw/references/hair-strap.md#canonical-card-strips)
+
 ## Scene Patch
 
 Use `gaw_scene_patch` to review a generated replacement against the original scene. Supply project-relative PNG paths. `at` gives the top-left position, and optional `fit` gives the placed width and height. The grayscale mask can match the source canvas or the placed patch.
@@ -111,3 +121,5 @@ Erosion returns new height and drainage fields. Pass a mask to `gaw_terrain_erod
 Start with `gaw_bake_guide` and choose the views you plan to paint. When a brush export shifts the image, call `gaw_bake_register` to check the alignment. Supply the saved guide directory and a `paints` object that maps view names to painted PNG paths, such as `{"front": "paint/front.png"}`. Use the same view mapping in `gaw_bake_paint` when you project the paint back onto a GLB. An optional `masks` object maps atlas names to mask PNGs.
 
 Read `verification.passed` before promoting a baked model, since GAW can finish writing a GLB even when its final check finds a texture or seam problem. Folder-based tools list generated files as project-relative paths in `artifacts`. Use `gaw_bake_demo` to test paint projection and `gaw_bake_roundtrip` to measure reconstruction on a pattern layout.
+
+Turn on `local_warp` in register or paint to align a shifted silhouette. For a painted view with a busy background or a single painted part, supply `paint_masks` as a mapping from view name to mask PNG. Turn on `palette_guard` in paint to reject colors outside the target's palette during projection. [Paint projection](../skills/gaw/references/layout.md)

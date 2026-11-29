@@ -98,7 +98,7 @@ pub fn bake_cmd(args: &Args) -> Result<(), String> {
     let model = Model::open(&input)?;
     match step {
         "guide" => step_guide(args, &model, &input, &out),
-        "register" => step_register(args, &out),
+        "register" => step_register(args, &model, &out),
         "bake" => step_bake(args, &model, &input, &out),
         "demo" => step_demo(args, &model, &input, &out),
         "roundtrip" => rt::step_roundtrip(args, &model, &input, &out),
@@ -147,34 +147,79 @@ fn register_one(view: &ViewData, paint: &Img, ro: &RegOptions, skip: bool) -> Re
     register(&view.guide, &fg, paint, ro).map_err(|e| format!("view {}: {e}", view.spec.name))
 }
 
-fn step_register(args: &Args, out: &Path) -> Result<(), String> {
-    let dir = PathBuf::from(args.opt("--view-dir").ok_or("register needs --view-dir DIR (a guide step's output)")?);
-    let ro = reg_options(args)?;
-    for (name, path) in paint_args(args)? {
-        let v = read_view(&dir, &name)?;
-        let paint = Img::open(&path)?;
-        let reg = register_one(&v, &paint, &ro, false)?;
-        warp_to_guide(&paint, &reg).save(&out.join(format!("{name}-registered.png")))?;
-        wjson(&out.join(format!("{name}-registration.json")), &reg.to_json())?;
+fn step_register(args: &Args, model: &Model, out: &Path) -> Result<(), String> {
+    let (masks, _) = build_masks(args, model)?;
+    for pv in load_paint_views(args, out, 0.0, &masks)? {
+        let (name, reg) = (&pv.view.spec.name, &pv.reg);
         println!("view {name}: scale {:.4}, rotation {:.3} deg, shift ({:.2}, {:.2}) px, edge correlation {:.3} -> {:.3}", reg.scale, reg.rot_deg, reg.tx, reg.ty, reg.ncc_before, reg.ncc_after);
     }
     Ok(())
 }
 
-fn load_paint_views(args: &Args, out: &Path, gate: f32) -> Result<Vec<PaintView>, String> {
+fn load_paint_views(args: &Args, out: &Path, gate: f32, masks: &Masks) -> Result<Vec<PaintView>, String> {
     let dir = PathBuf::from(args.opt("--view-dir").ok_or("bake needs --view-dir DIR (a guide step's output)")?);
     let ro = reg_options(args)?;
     let skip = args.flag("--no-register");
+    let local = args.flag("--local-warp");
+    let mut paint_masks = std::collections::BTreeMap::new();
+    for entry in args.opts("--paint-mask") {
+        let (name, path) = entry.split_once('=').ok_or("--paint-mask needs VIEW=MASK.png")?;
+        if paint_masks.insert(name, Path::new(path)).is_some() {
+            return Err(format!("use one --paint-mask for {name}"));
+        }
+    }
+    if !local && (!paint_masks.is_empty() || args.opt("--warp-max").is_some()) {
+        return Err("--paint-mask and --warp-max require --local-warp".into());
+    }
     let mut views = Vec::new();
     for (name, path) in paint_args(args)? {
         let view = read_view(&dir, &name)?;
-        let paint = Img::open(&path)?;
-        let reg = register_one(&view, &paint, &ro, skip)?;
-        let registered = warp_to_guide(&paint, &reg);
+        let mut paint = Img::open(&path)?;
+        let explicit = paint_masks.remove(name.as_str()).map(Img::open).transpose()?;
+        let target: Vec<bool> = view.ids.iter().map(|&id| id >= 0 && (
+            explicit.is_none() || masks.tri_allowed.get(id as usize).copied().unwrap_or(false)
+        )).collect();
+        let (mut source_mask, source_kind) = if let Some(mask) = explicit.as_ref() {
+            if (mask.w, mask.h) != (paint.w, paint.h) {
+                return Err(format!("view {name}: paint mask size must match the painted picture"));
+            }
+            (mask.rgba.chunks_exact(4).map(|p| p[0] >= 128 && p[3] >= 128).collect(), "explicit paint mask")
+        } else if local {
+            warp::foreground(&paint).map_err(|e| format!("view {name}: {e}"))?
+        } else {
+            (Vec::new(), "")
+        };
+        let reg = if explicit.is_some() && !skip {
+            let binary = |mask: &[bool], w, h| Img {
+                w, h, rgba: mask.iter().flat_map(|&on| if on { [255; 4] } else { [0, 0, 0, 255] }).collect()
+            };
+            register(&binary(&target, view.w, view.h), &target, &binary(&source_mask, paint.w, paint.h), &ro)
+                .map_err(|e| format!("view {name}: {e}"))?
+        } else {
+            register_one(&view, &paint, &ro, skip)?
+        };
+        let (local_warp, local_report) = if local {
+            let limit = num(args, "--warp-max", (24.0 * view.w.min(view.h) as f32 / 1024.0).max(2.0))?;
+            let (warp, mut report) = warp::fit(&target, &source_mask, [paint.w, paint.h], &reg, limit)
+                .map_err(|e| format!("view {name}: {e}"))?;
+            report["source_mask"] = json!(source_kind);
+            for (p, on) in paint.rgba.chunks_exact_mut(4).zip(source_mask.drain(..)) {
+                if !on { p[3] = 0; }
+            }
+            (warp, report)
+        } else {
+            (None, Value::Null)
+        };
+        let registered = aligned_paint(&paint, &reg, local_warp.as_ref(), local);
         registered.save(&out.join(format!("{name}-registered.png")))?;
-        wjson(&out.join(format!("{name}-registration.json")), &reg.to_json())?;
+        let mut report = reg.to_json();
+        if local { report["local_warp"] = local_report.clone(); }
+        wjson(&out.join(format!("{name}-registration.json")), &report)?;
         let edit = edit_map(&view.guide, &registered, gate);
-        views.push(PaintView { view, paint, reg, edit });
+        views.push(PaintView { view, paint, reg, edit, local_warp, local_report });
+    }
+    if let Some((name, _)) = paint_masks.first_key_value() {
+        return Err(format!("--paint-mask {name}: no painted picture supplied for that view"));
     }
     if views.is_empty() {
         return Err("bake needs at least one --paint VIEWNAME=painted.png".into());
@@ -190,6 +235,18 @@ fn build_masks(args: &Args, model: &Model) -> Result<(Masks, Value), String> {
         }
     }
     let mut masks = match args.opt("--mask-part") {
+        Some(p) if p.split(',').any(|p| p.trim() == "hair") => {
+            let kit = wb_core::analysis::Parts::load(&args.parts_dir()).ok();
+            let keep = crate::defectscmd::part_keep(model, &["hair".to_owned()], kit.as_ref(), false)?;
+            let body = p.split(',').map(str::trim).filter(|&p| p != "hair").collect::<Vec<_>>().join(",");
+            let mut selected = part_mask(model, &parse_parts(&body)?, &meshes);
+            for (allowed, (m, hair)) in selected.iter_mut().zip(
+                model.meshes.iter().zip(keep).flat_map(|(m, h)| h.into_iter().map(move |keep| (m, keep)))
+            ) {
+                *allowed |= hair && (meshes.is_empty() || meshes.contains(&m.name));
+            }
+            Masks { tri_allowed: selected, texel: Default::default() }
+        }
         Some(p) => Masks { tri_allowed: part_mask(model, &parse_parts(p)?, &meshes), texel: Default::default() },
         None if !meshes.is_empty() => Masks { tri_allowed: part_mask(model, &[Part::Head, Part::Torso, Part::Tail, Part::Arm, Part::Hand, Part::Leg, Part::Foot, Part::Other], &meshes), texel: Default::default() },
         None => Masks::all(model),
@@ -213,23 +270,34 @@ fn build_masks(args: &Args, model: &Model) -> Result<(Masks, Value), String> {
 
 fn bake_options(args: &Args) -> Result<BakeOptions, String> {
     let d = BakeOptions::default();
+    let palette = args.flag("--palette-guard") || args.opt("--palette-tol").is_some();
+    let flow_seams = args.flag("--flow-seams");
+    if flow_seams && (!palette || args.flag("--no-seam")) {
+        return Err("--flow-seams needs a palette-guarded bake with seam repair enabled".into());
+    }
+    let tolerance: f32 = num(args, "--palette-tol", 12.0)?;
+    if !tolerance.is_finite() || tolerance < 0.0 {
+        return Err("--palette-tol must be finite and nonnegative".into());
+    }
     Ok(BakeOptions {
-        pad: num(args, "--pad", d.pad)?,
+        pad: num(args, "--pad", if palette { 0 } else { d.pad })?,
         grazing_max_deg: num(args, "--grazing-deg", d.grazing_max_deg)?,
         grazing_full_deg: num(args, "--grazing-full-deg", d.grazing_full_deg)?,
-        seam_pass: !args.flag("--no-seam"),
+        seam_pass: !args.flag("--no-seam") && !palette,
         seam_radius: num(args, "--seam-radius", d.seam_radius)?,
         allow_shared: args.flag("--allow-shared"),
         sharp_power: num(args, "--sharp-power", d.sharp_power)?,
+        palette_tol: palette.then_some(tolerance),
+        flow_seams,
         ..d
     })
 }
 
 fn step_bake(args: &Args, model: &Model, input: &Path, out: &Path) -> Result<(), String> {
     let gate: f32 = num(args, "--gate", 0.0)?;
-    let views = load_paint_views(args, out, gate)?;
     let (masks, desc) = build_masks(args, model)?;
     let o = bake_options(args)?;
+    let views = load_paint_views(args, out, gate, &masks)?;
     let summary = run_bake(model, input, out, views, &masks, &o, args.flag("--leak-check"), json!({ "mask": desc, "gate": gate }))?;
     print_summary(&summary);
     Ok(())
@@ -374,7 +442,7 @@ fn run_bake(model: &Model, input: &Path, out: &Path, views: Vec<PaintView>, mask
     // What an unmasked bake of the same paint would have changed outside the mask.
     let mut leak_json = Value::Null;
     if leak {
-        let lo = BakeOptions { seam_pass: false, pad: 0, ..o.clone() };
+        let lo = BakeOptions { seam_pass: false, pad: 0, palette_tol: None, ..o.clone() };
         let unmasked = bake(model, &views, &Masks::all(model), &lo)?;
         let mut per = Vec::new();
         for ua in &unmasked.atlases {
@@ -479,7 +547,8 @@ fn run_bake(model: &Model, input: &Path, out: &Path, views: Vec<PaintView>, mask
         "output_model": glb_path.file_name().map(|s| s.to_string_lossy().into_owned()),
         "bake_seconds": t_bake,
         "options": { "pad": o.pad, "grazing_max_deg": o.grazing_max_deg, "grazing_full_deg": o.grazing_full_deg, "min_weight": o.min_weight,
-                     "seam_pass": o.seam_pass, "seam_radius": o.seam_radius, "allow_shared": o.allow_shared, "depth_eps": o.depth_eps },
+                     "seam_pass": o.seam_pass, "seam_radius": o.seam_radius, "allow_shared": o.allow_shared, "depth_eps": o.depth_eps,
+                     "palette_tolerance_lab": o.palette_tol, "flow_seams": o.flow_seams },
         "run": extra,
         "views": res.views,
         "atlases": res.atlases.iter().map(|a| a.stats.clone()).collect::<Vec<_>>(),
@@ -501,8 +570,11 @@ fn run_bake(model: &Model, input: &Path, out: &Path, views: Vec<PaintView>, mask
         "glb_atlases_equal_baked_atlases": glb_ok,
         "untouched_images_byte_identical": untouched_ok,
         "seam_difference_before": sb, "seam_difference_after_bake": sr, "seam_difference_after": sa,
+        "seam_pass_checked": o.seam_pass,
+        "strand_seam_pass_requested": o.flow_seams,
         "seam_difference_lower": seam_n == 0.0 || sa < sr,
-        "passed": tot_out == 0 && under_tri == 0 && beyond == 0 && tot_alpha == 0 && glb_ok && untouched_ok && (seam_n == 0.0 || sa < sr),
+        "passed": tot_out == 0 && under_tri == 0 && beyond == 0 && tot_alpha == 0 && glb_ok && untouched_ok
+            && (!o.seam_pass || seam_n == 0.0 || sa < sr),
     });
     wjson(&out.join("bake-report.json"), &report)?;
     wjson(&out.join("FINAL-VERIFICATION.json"), &final_ver)?;
@@ -522,7 +594,7 @@ fn make_sheets(model: &Model, views: &[PaintView], masks: &Masks, res: &BakeOut,
         let spec = &pv.view.spec;
         let pose = model.posed(spec.clip.as_ref().and_then(|c| model.clips.iter().position(|x| x == c)), spec.time);
         let baked = render_img(model, &fin_tex, pv.view.cam, &pose, cell);
-        let reg = warp_to_guide(&pv.paint, &pv.reg).resized(cell, cell);
+        let reg = aligned_paint(&pv.paint, &pv.reg, pv.local_warp.as_ref(), !pv.local_report.is_null()).resized(cell, cell);
         blit(&mut sheet, &pv.view.guide.resized(cell, cell), 10, y + 28);
         blit(&mut sheet, &reg, 20 + cell, y + 28);
         blit(&mut sheet, &baked, 30 + 2 * cell, y + 28);
@@ -706,7 +778,7 @@ fn step_demo(args: &Args, model: &Model, input: &Path, out: &Path) -> Result<(),
         reg_json.push(json!({ "view": spec.name, "recovered": reg.to_json(), "true": { "scale": s, "rotation_deg": 0.6, "tx": truth.tx, "ty": truth.ty },
             "error": { "scale": reg.scale - s, "rotation_deg": reg.rot_deg - 0.6, "tx_px": reg.tx - truth.tx, "ty_px": reg.ty - truth.ty }, "seconds": secs }));
         let edit = edit_map(&guide.guide, &registered, gate);
-        views.push(PaintView { view: guide, paint: warped, reg, edit });
+        views.push(PaintView { view: guide, paint: warped, reg, edit, local_warp: None, local_report: Value::Null });
     }
     // The refusals: a picture 10% too big, and a picture of the wrong side.
     let mut refusals = Vec::new();

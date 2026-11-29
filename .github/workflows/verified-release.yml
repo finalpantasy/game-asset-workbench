@@ -31,7 +31,9 @@ jobs:
         run: cargo build --release --locked
 
       - name: Verify native tests and paint commands
-        run: cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage --test save_safety
+        run: |
+          cargo test --release --locked -p wb-core --lib
+          cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage --test save_safety
 
       - name: Package
         id: package
@@ -86,6 +88,7 @@ jobs:
         run: |
           bundle=$(cygpath -m "$(mktemp -d)")
           python -m zipfile -e "$ZIP" "$bundle"
+          python -m pip install numpy pillow scipy
           GAW_TEST_BIN="$bundle/gaw.exe" GAW_TEST_SERVER="$bundle/tools/gaw_mcp.py" python tools/test_gaw_mcp.py
           if ! command -v ffmpeg > /dev/null; then
             choco install ffmpeg --yes --no-progress

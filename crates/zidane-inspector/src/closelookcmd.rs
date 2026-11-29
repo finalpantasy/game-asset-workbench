@@ -5,7 +5,7 @@
 //! the hair session reviews). Optionally draws the boxes of defect runs on the crops. Reads
 //! models only; writes a new folder.
 use crate::defectscmd::{make_views, part_keep};
-use crate::Args;
+use crate::{macrocams, Args};
 use image::RgbaImage;
 use serde_json::Value;
 use std::f32::consts::PI;
@@ -16,13 +16,15 @@ use wb_core::golden::{self, Kind as Size};
 use wb_core::render::{self, Camera, Filter};
 use wb_core::{image_textures, Model};
 
-pub const CLOSELOOK_USAGE: &str = "  gaw closelook --marks MARKS.json --reference REF.glb --candidates A.glb [B.glb ..] --out-dir NEW_DIR
+pub const CLOSELOOK_USAGE: &str = "  gaw closelook (--marks MARKS.json | --oblique-macros) --reference REF.glb --candidates A.glb [B.glb ..] --out-dir NEW_DIR
       Draws the same crop of the same view for every mark in MARKS.json, for the reference and each
       candidate, side by side with labels, as closelook.png (and closelook-items-A-B.png parts).
-      Two camera sets. `orbit` (default): the orbit views of `gaw defects` fitted to the reference's
+      `orbit` (default): the orbit views of `gaw defects` fitted to the reference's
       part, drawn at 768 px, so a pixel in a crop is a pixel of the view the screen boxes in
       defects.json refer to. `turntable`: the close-up cameras of `gaw hair` (front, left, back,
       right; orthographic, 480 px, the same crops as the hair session's turntable-close.png).
+      `macro`: the same extreme-oblique hair cameras as `gaw defects --oblique-macros`.
+      --oblique-macros allows macro marks or draws all five full views when no marks are supplied.
       A marks file: {\"camera\":\"orbit\",\"marks\":[{\"id\":1,\"name\":\"..\",\"view\":\"orbit_y000\",
       \"x\":382,\"y\":233,\"r\":83}]}; a mark may add \"box\":[x0,y0,x1,y1] to fix the crop (view pixels).
       Examples: skills/gaw/references/zidane-hair-marks.json (orbit) and
@@ -30,7 +32,7 @@ pub const CLOSELOOK_USAGE: &str = "  gaw closelook --marks MARKS.json --referenc
       --marks MARKS.json       the marks (view, centre x y and radius r in view pixels)
       --reference REF.glb      first column, and the model the cameras are fitted to
       --candidates A.glb ..    one column each
-      --camera orbit|turntable camera set (default: the marks file's `camera`, else orbit)
+      --camera orbit|turntable|macro camera set (default: the marks file's `camera`, else orbit)
       --boxes DIR,DIR,..       one `gaw defects`/`gaw gate` run folder (holding defects.json) per column,
                                reference first, `-` for none: draws each run's boxes on its column
                                (orbit: the screen boxes; turntable: the marked triangles projected)
@@ -71,6 +73,8 @@ fn kind_color(k: &str) -> [u8; 3] {
         "layer-direction-cut" => [255, 60, 160],
         "lock-scale" => [128, 255, 0],
         "card-edge" => [0, 200, 255],
+        "winding-flip" => [255, 84, 84],
+        "strand-direction-conflict" => [163, 106, 243],
         _ => [200, 200, 200],
     }
 }
@@ -140,7 +144,8 @@ fn boxes_for(dj: &Value, kinds: &[String], view: &str, turn: Option<(&Camera, &M
 
 pub fn closelook_cmd(args: &Args) -> Result<(), String> {
     let a = &args.0;
-    let marks_path = opt(a, "--marks").ok_or("closelook needs --marks MARKS.json")?;
+    let marks_path = opt(a, "--marks");
+    let macro_flag = a.iter().any(|f| f == "--oblique-macros");
     let ref_path = opt(a, "--reference").ok_or("closelook needs --reference REF.glb")?;
     let out = PathBuf::from(opt(a, "--out-dir").ok_or("closelook needs --out-dir NEW_DIR")?);
     let cands: Vec<String> = match a.iter().position(|x| x == "--candidates") {
@@ -156,13 +161,32 @@ pub fn closelook_cmd(args: &Args) -> Result<(), String> {
     let part = opt(a, "--part").unwrap_or("hair").to_owned();
     let cell: usize = opt(a, "--cell").map(|s| s.parse().map_err(|_| "--cell: not a number")).transpose()?.unwrap_or(300);
     let rows: usize = opt(a, "--rows").map(|s| s.parse().map_err(|_| "--rows: not a number")).transpose()?.unwrap_or(5).max(1);
-    let doc: Value = serde_json::from_str(&std::fs::read_to_string(marks_path).map_err(|e| format!("{marks_path}: {e}"))?).map_err(|e| format!("{marks_path}: {e}"))?;
-    let marks = doc.get("marks").and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned()).ok_or("marks file: no marks list")?;
-    let camera = opt(a, "--camera").or_else(|| doc.get("camera").and_then(Value::as_str)).unwrap_or("orbit").to_owned();
-    if camera != "orbit" && camera != "turntable" {
-        return Err(format!("--camera: `{camera}` is not orbit or turntable"));
+    let doc: Value = if let Some(path) = marks_path {
+        serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?)
+            .map_err(|e| format!("{path}: {e}"))?
+    } else {
+        Value::Null
+    };
+    let camera = opt(a, "--camera").or_else(|| doc.get("camera").and_then(Value::as_str))
+        .unwrap_or(if macro_flag && marks_path.is_none() { "macro" } else { "orbit" });
+    if !matches!(camera, "orbit" | "turntable" | "macro") {
+        return Err(format!("--camera: use orbit, turntable or macro, got {camera}"));
     }
     let turntable = camera == "turntable";
+    if turntable && macro_flag { return Err("--oblique-macros uses the orbit or macro cameras".into()); }
+    let macros = macro_flag || camera == "macro";
+    let marks = if marks_path.is_some() {
+        doc.get("marks").and_then(Value::as_array).or_else(|| doc.as_array()).cloned().ok_or("marks file: no marks list")?
+    } else if macros {
+        macrocams::CAMERAS.iter().enumerate().map(|(i, (view, label))| {
+            serde_json::json!({"id": i + 1, "name": label, "view": view, "box": [0, 0, golden::LARGE_SIZE, golden::LARGE_SIZE]})
+        }).collect()
+    } else {
+        return Err("closelook needs --marks MARKS.json or --oblique-macros".into());
+    };
+    if marks.is_empty() || !(32..=1200).contains(&cell) {
+        return Err("closelook needs at least one mark and --cell in 32..1200".into());
+    }
 
     let mut paths: Vec<String> = vec![ref_path.to_owned()];
     paths.extend(cands);
@@ -175,7 +199,7 @@ pub fn closelook_cmd(args: &Args) -> Result<(), String> {
     }
     let kinds: Vec<String> = match opt(a, "--box-kinds") {
         Some(s) => s.split(',').map(|x| x.trim().to_owned()).collect(),
-        None => ["direction-break", "layer-direction-cut", "smear-blur", "flat-patch", "speck", "lock-scale", "card-edge"].iter().map(|s| s.to_string()).collect(),
+        None => ["direction-break", "layer-direction-cut", "smear-blur", "flat-patch", "speck", "lock-scale", "card-edge", "winding-flip", "strand-direction-conflict"].iter().map(|s| s.to_string()).collect(),
     };
     let runs: Vec<Option<Value>> = match opt(a, "--boxes") {
         None => vec![None; paths.len()],
@@ -211,7 +235,10 @@ pub fn closelook_cmd(args: &Args) -> Result<(), String> {
             need.push(v);
         }
     }
-    let orbit_views = if turntable { Vec::new() } else { make_views(&models[0], &keep, true) };
+    let mut orbit_views = if camera == "orbit" { make_views(&models[0], &keep, true) } else { Vec::new() };
+    if macros {
+        orbit_views.extend(macrocams::views(&models[0], &keep, parts.as_ref()));
+    }
     // Turntable: the camera is fitted to the reference part's bounds, as `gaw hair` does.
     let turn_cams: Vec<(String, f32, Camera)> = if turntable {
         let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
@@ -252,8 +279,9 @@ pub fn closelook_cmd(args: &Args) -> Result<(), String> {
                 let f = render::render(model, &tex, &o, &|_, _| None);
                 row.push(Pic { px: TURN_PX, rgba: f.rgba });
             } else {
-                let (view, _) = orbit_views.iter().find(|(x, _)| &x.name == v).ok_or_else(|| format!("no view {v}; the marks use orbit_y000 .. orbit_y315"))?;
-                let shot = golden::render_view(model, &tex, view, Size::Close).ok_or("could not draw a view")?;
+                let (view, _) = orbit_views.iter().find(|(x, _)| &x.name == v).ok_or_else(|| format!("no {camera} view named {v}"))?;
+                let view = macrocams::view_for_model(view, model);
+                let shot = macrocams::render_view(model, &tex, &view, Size::Close).ok_or("could not draw a view")?;
                 row.push(Pic { px: golden::LARGE_SIZE, rgba: shot.rgb.to_rgba8() });
             }
         }

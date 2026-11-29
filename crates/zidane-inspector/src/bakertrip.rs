@@ -349,7 +349,7 @@ pub fn step_roundtrip(args: &Args, stock: &Model, input: &Path, out: &Path) -> R
         let reg = Registration::identity(size, size, up as f32);
         let edit = edit_map(&pv.guide, &pv.guide, 0.0);
         stock_train.push((sv.guide.clone(), sv.ids.clone()));
-        views.push(PaintView { view: pv, paint, reg, edit });
+        views.push(PaintView { view: pv, paint, reg, edit, local_warp: None, local_report: serde_json::Value::Null });
     }
     println!("{} views rendered and upscaled {}x in {:.1}s; triangle ids agree on {:.4} of the pixels either model covers", views.len(), up, t0.elapsed().as_secs_f64(), id_same as f64 / id_fg.max(1) as f64);
 

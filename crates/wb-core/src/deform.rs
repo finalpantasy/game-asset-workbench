@@ -78,6 +78,7 @@ pub struct FrameDesc {
     /// Position in the clip, 0..1 (the clip's duration times this is the time).
     pub frac: f32,
     pub step: usize,
+    pub rest: bool,
 }
 
 /// Where a model's poses come from: its own clips, or (when it has none) a reference's, retargeted
@@ -106,6 +107,9 @@ impl<'a> PoseSource<'a> {
     /// Joint matrices of the model in a frame; None when no clip of that name exists to pose it.
     pub fn joint_matrices(&self, f: &FrameDesc) -> Option<Vec<Mat4>> {
         let rig = self.model.rig.as_ref()?;
+        if f.rest {
+            return Some(rig.joint_matrices(None, 0.0));
+        }
         if let Some((ci, t)) = Self::clip_time(self.model, &f.clip, f.frac) {
             return Some(rig.joint_matrices(Some(ci), t));
         }
@@ -142,7 +146,7 @@ pub fn frames_for(names: &[String], wanted: &[String], steps: usize) -> Result<V
     };
     for c in chosen {
         for s in 0..steps.max(1) {
-            out.push(FrameDesc { clip: c.clone(), frac: s as f32 / steps.max(1) as f32, step: s });
+            out.push(FrameDesc { clip: c.clone(), frac: s as f32 / steps.max(1) as f32, step: s, rest: false });
         }
     }
     Ok(out)

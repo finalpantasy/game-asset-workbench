@@ -36,6 +36,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Orchestral Audio Studio** syncs sample libraries and reopens saved mixes on a waveform timeline with clip moves, trims, splits, and undo. [Arrange orchestral audio](docs/audio-library.md)
 - **Audio remaster review** profiles bandwidth and checks timeline and loop preservation after an offline repair. [Review Apollo and AudioSR trials](docs/audio-review.md#decide-which-sources-to-restore).
 - **Hair tool** (`hair`): rebuild hair cards from a flow field with strand-aligned UVs and a strand synthesizer, plus checks across UV seams.
+- **Hair remaster tools** build pointed cards that share a reusable 4K atlas, measure coverage against stock, paint strands across cards and scalp, and graft a donor onto the base rig. Review hard-to-see gaps with five oblique macro cameras. [Hair workflows](skills/gaw/references/hair-strap.md#canonical-card-strips)
 - **Strap tools** (`shells`, `strap-rebuild`, `strap-sweep`): find loose pieces of a mesh and rebuild a flat belt-strap card as a solid strap.
 - **DXT shipping** (`ship`): write sheets as Memoria raw textures (DXT1, DXT5 or RGBA32 with a full mip chain). In progress, see [Limits](#limits-and-what-is-untested).
 - **Byte-exact GLB writing**: a file written back from its parsed parts matches the input byte for byte (`roundtrip`).
@@ -124,6 +125,8 @@ Keys in the window: Space plays or pauses, 1/2/3 pick field, battle or close-up,
 | `bake file.glb --step guide\|register\|bake\|demo` | Paint projection bake onto the atlas |
 | `judge REF TEST` | Perceptual check of two PNGs or two GLBs. Also `--make-goldens`, `--golden-dir`, `--strands` |
 | `hair file.glb --out-dir DIR` | Hair card retexture and optional geometry rebuild |
+| `hair-fit cards.glb --visible MEASURE/visible.bin --out-dir DIR` | Measure replacement coverage and locate missed stock samples |
+| `graft base.glb --part hair --from donor.glb --out NEW.glb` | Replace a part, transfer skin weights, and check deformation against the base |
 | `shells`, `strap-rebuild`, `strap-sweep` | Loose-piece report, belt-strap rebuild, strap check sheets |
 | `ship SHEET.png --out-dir DIR` | Write Memoria raw textures with mips |
 | `defects cand.glb --out-dir DIR --ref ref.glb` | Find places to fix: smear, flat patches, specks, jagged edges, seam stripes, direction breaks, hard edges where one hair card lies on another. Writes `defects.json` and one picture sheet per kind |

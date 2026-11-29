@@ -11,6 +11,15 @@ import os
 import random
 import sys
 
+# The flat-card build uses the same measurements and output names, without Blender.
+if __name__ == "__main__":
+    cli_args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else sys.argv[1:]
+    if "--mode" in cli_args:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from card_strips import main as build_cards
+        build_cards(cli_args)
+        sys.exit(0)
+
 import bmesh
 import bpy
 from mathutils import Vector

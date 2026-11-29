@@ -32,6 +32,8 @@ pub const DEFECTS_USAGE: &str = "  gaw defects CANDIDATE.glb --out-dir NEW_DIR [
       numbered markers (sheet-<kind>.png) and the views behind them. Prints one line per kind.
       --part NAME[,NAME]       only these triangles: hair, a kit part, a bone group (head, arm_L, ..) or a mesh name
       --ref REF.glb            fit the cameras to REF's part and run the same checks on it for comparison
+      --oblique-macros         add under-chin, behind-ear L/R, inner-bang and top V-part views;
+                               use hair when --part is omitted
       --palette self|ref       discoloration palette from the candidate (default) or from --ref
       --baseline ref|self      smear-blur, flat-patch and lock-scale medians from --ref (default) or from each
                                model's own tiles (the candidate against itself, the reference against itself):
@@ -39,7 +41,8 @@ pub const DEFECTS_USAGE: &str = "  gaw defects CANDIDATE.glb --out-dir NEW_DIR [
       --cut-regions skip|LAB   layer cuts skip the boundary between two UV islands whose mean colours
                                differ by LAB (skip = 20): a change of material (glove to sleeve), not a cut
       --kinds a,b              only these detectors: jagged-edge, discoloration, seam-stripe, direction-break, dark-gutter,
-                               smear-blur, flat-patch, speck, alpha-stipple, layer-direction-cut, lock-scale, card-edge
+                               smear-blur, flat-patch, speck, alpha-stipple, layer-direction-cut, lock-scale, card-edge,
+                               winding-flip, strand-direction-conflict
       --probe VIEW:X:Y         print the mesh, triangle, island, UV, texel and alpha neighbourhood under one pixel of a view
       --all-views              also write every drawn view as a picture (views/), not only those with a defect
       --top N                  defects drawn per crop sheet (default 12)
@@ -105,8 +108,11 @@ pub(crate) fn part_keep(model: &Model, names: &[String], parts: Option<&Parts>, 
         if low == "hair" {
             let f = judgecmd::hair_flags_for(any_bone, model, &tex);
             for (mi, v) in f.iter().enumerate() {
+                let mesh = &model.meshes[mi];
+                let dedicated = crate::graftcmd::is_hair(&mesh.name)
+                    || (mesh.name == "mesh2" && model.atlas_name(mi).starts_with("98_2"));
                 for (ti, &b) in v.iter().enumerate() {
-                    keep[mi][ti] |= b;
+                    keep[mi][ti] |= b || dedicated;
                 }
             }
             continue;
@@ -186,6 +192,7 @@ struct Drawn {
     size: Size,
     px: usize,
     cam: Camera,
+    clip: Option<String>,
     shot: golden::Shot,
 }
 
@@ -193,8 +200,9 @@ fn draw_all(model: &Model, tex: &[Option<Texture>], views: &[(View, Size)]) -> V
     views
         .iter()
         .filter_map(|(v, k)| {
-            let shot = golden::render_view(model, tex, v, *k)?;
-            Some(Drawn { name: v.name.clone(), size: *k, px: if *k == Size::Game { golden::GAME_SIZE } else { golden::LARGE_SIZE }, cam: v.cam, shot })
+            let v = crate::macrocams::view_for_model(v, model);
+            let shot = crate::macrocams::render_view(model, tex, &v, *k)?;
+            Some(Drawn { name: v.name, size: *k, px: if *k == Size::Game { golden::GAME_SIZE } else { golden::LARGE_SIZE }, cam: v.cam, clip: v.clip, shot })
         })
         .collect()
 }
@@ -252,7 +260,7 @@ struct Grids {
     scale: Vec<(String, dx::ScaleGrid)>,
 }
 
-fn close_grids(model: &Model, keep: &Keep, drawn: &[Drawn], pose: &[Vec<[f32; 3]>]) -> Grids {
+fn close_grids(model: &Model, keep: &Keep, drawn: &[Drawn], pose: &[Vec<[f32; 3]>], kinds: &[Kind], dump: bool) -> Grids {
     let kg = dx::keep_global(model, keep);
     let mk = |tile: usize| -> Vec<(String, dx::TileGrid)> {
         drawn
@@ -261,8 +269,11 @@ fn close_grids(model: &Model, keep: &Keep, drawn: &[Drawn], pose: &[Vec<[f32; 3]
             .map(|d| (d.name.clone(), dx::tiles(model, &ShotCtx { name: d.name.clone(), px: d.px, cam: d.cam, pose, shot: &d.shot }, &kg, tile)))
             .collect()
     };
-    let scale = drawn.iter().filter(|d| d.size == Size::Close).map(|d| (d.name.clone(), dx::scale_grid(&ShotCtx { name: d.name.clone(), px: d.px, cam: d.cam, pose, shot: &d.shot }, &kg))).collect();
-    Grids { t16: mk(16), t8: mk(8), scale }
+    let scale = if dump || kinds.contains(&Kind::Grain) {
+        drawn.iter().filter(|d| d.size == Size::Close).map(|d| (d.name.clone(), dx::scale_grid(&ShotCtx { name: d.name.clone(), px: d.px, cam: d.cam, pose, shot: &d.shot }, &kg))).collect()
+    } else { Vec::new() };
+    Grids { t16: if dump || kinds.contains(&Kind::Blur) { mk(16) } else { Vec::new() },
+            t8: if dump || kinds.contains(&Kind::Flat) { mk(8) } else { Vec::new() }, scale }
 }
 
 struct Bases {
@@ -291,6 +302,7 @@ fn analyze(model: &Model, tex: &[Option<Texture>], keep: &Keep, drawn: &[Drawn],
     let (mut cedge_px, mut cedge_flagged) = (0usize, 0usize);
     let (mut grain_measured, mut grain_tiles) = (0usize, 0usize);
     let (mut speck_px, mut speck_frag, mut speck_dots, mut close_part_px) = (0usize, 0usize, 0usize, 0usize);
+    let (mut conflict_measured, mut conflict_tiles) = (0usize, 0usize);
     let want = |k: Kind| kinds.contains(&k);
     for (dr, sc) in drawn.iter().zip(&ctxs) {
         let close = dr.size == Size::Close;
@@ -331,6 +343,12 @@ fn analyze(model: &Model, tex: &[Option<Texture>], keep: &Keep, drawn: &[Drawn],
                 let s = dx::card_edges(model, tex, sc, &kg);
                 cedge_px += s.boundary_px;
                 cedge_flagged += s.flagged_px;
+                screen.extend(s.defects);
+            }
+            if want_dir && want(Kind::DirectionConflict) {
+                let s = dx::direction_conflicts(model, tex, sc, &kg);
+                conflict_measured += s.measured;
+                conflict_tiles += s.flagged_tiles;
                 screen.extend(s.defects);
             }
             if want(Kind::Speck) {
@@ -381,6 +399,15 @@ fn analyze(model: &Model, tex: &[Option<Texture>], keep: &Keep, drawn: &[Drawn],
         loads.insert(Kind::LayerCut, Load { percent: pct(edge_flagged, edge_px), measured: edge_px as f64, flagged: edge_flagged as f64, extra: vec![] });
     }
     let topo = dx::topo(model);
+    if want(Kind::Winding) {
+        let (load, defects) = dx::winding(model, tex, keep, &topo);
+        loads.insert(Kind::Winding, load);
+        mesh_based.extend(defects);
+    }
+    if want_dir && want(Kind::DirectionConflict) {
+        loads.insert(Kind::DirectionConflict, Load { percent: pct(conflict_tiles, conflict_measured),
+            measured: conflict_measured as f64, flagged: conflict_tiles as f64, extra: Vec::new() });
+    }
     if want(Kind::Stipple) {
         let n = dx::texture_noise(model, &topo, tex, keep);
         loads.insert(Kind::Stipple, n.stipple_load);
@@ -639,7 +666,8 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
     check_out_dir(&out)?;
     let kinds = parse_kinds(&a)?;
     let top: usize = a.opt("--top").map(|s| s.parse().map_err(|_| format!("--top: cannot read {s}"))).transpose()?.unwrap_or(12);
-    let names: Vec<String> = a.opt("--part").map(|s| s.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
+    let macros = a.flag("--oblique-macros");
+    let names: Vec<String> = a.opt("--part").or(macros.then_some("hair")).map(|s| s.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect()).unwrap_or_default();
     let parts = Parts::load(&a.opt("--parts").map(PathBuf::from).unwrap_or_else(|| crate::project::get().parts.clone())).ok();
     let any_bone = a.flag("--any-bone");
 
@@ -659,14 +687,21 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
         (Some((_, m)), Some(k)) if k.iter().any(|v| v.iter().any(|&b| b)) => (m, k),
         _ => (&cand, &ckeep),
     };
-    let views = make_views(fit, fit_keep, has_part);
+    let mut views = make_views(fit, fit_keep, has_part);
+    if macros {
+        views.extend(crate::macrocams::views(fit, fit_keep, parts.as_ref()));
+    }
     let drawn = draw_all(&cand, &ctex, &views);
     let pose = pose_of(&cand);
 
     // The palette: the candidate's own colours, or the reference's.
     let kg = dx::keep_global(&cand, &ckeep);
     let ref_drawn = match (&reference, &rkeep) {
-        (Some((_, m)), Some(_)) => Some((m, image_textures(m), draw_all(m, &image_textures(m), &views))),
+        (Some((_, m)), Some(_)) => {
+            let tex = image_textures(m);
+            let shots = draw_all(m, &tex, &views);
+            Some((m, tex, shots))
+        }
         _ => None,
     };
     let palette_from_ref = a.opt("--palette") == Some("ref");
@@ -716,11 +751,13 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
             }
         }
     }
-    let want_dir = names.iter().any(|n| n.eq_ignore_ascii_case("hair"));
+    let want_dir = names.iter().any(|n| n.eq_ignore_ascii_case("hair") || crate::graftcmd::is_hair(n))
+        || a.opt("--kinds").is_some_and(|_| kinds.contains(&Kind::DirectionConflict));
     // Sharpness and flatness are measured against the reference's tiles when there is one, else
     // against the candidate's own medians (which hides a candidate that is flat everywhere).
-    let cgrids = close_grids(&cand, &ckeep, &drawn, &pose);
-    let rgrids = ref_drawn.as_ref().map(|(m, _, rd)| close_grids(m, rkeep.as_ref().unwrap(), rd, &pose_of(m)));
+    let dump = a.flag("--dump-tiles");
+    let cgrids = close_grids(&cand, &ckeep, &drawn, &pose, &kinds, dump);
+    let rgrids = ref_drawn.as_ref().map(|(m, _, rd)| close_grids(m, rkeep.as_ref().unwrap(), rd, &pose_of(m), &kinds, dump));
     // `--baseline self`: the candidate is measured against its own medians and the reference against
     // its own, so a clean painted model is not judged against the reference's noisy texture style.
     let self_base = match a.opt("--baseline") {
@@ -805,11 +842,9 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
             }
         }
     }
-    if a.flag("--all-views") {
-        for d in &drawn {
-            if !used_views.contains(&d.name) {
-                used_views.push(d.name.clone());
-            }
+    for d in &drawn {
+        if (a.flag("--all-views") || d.name.starts_with("macro_")) && !used_views.contains(&d.name) {
+            used_views.push(d.name.clone());
         }
     }
     for v in &used_views {
@@ -833,6 +868,8 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
                 Kind::LayerCut => [255, 0, 128, 255],
                 Kind::Grain => [128, 255, 0, 255],
                 Kind::CardEdge => [0, 200, 255, 255],
+                Kind::Winding => [255, 84, 84, 255],
+                Kind::DirectionConflict => [163, 106, 243, 255],
             }
         };
         for dr in &drawn {
@@ -898,7 +935,7 @@ pub fn defects_cmd(args: &Args) -> Result<(), String> {
         "part": names.join(","),
         "part_triangles": ckeep.iter().map(|k| k.iter().filter(|&&b| b).count()).sum::<usize>(),
         "cameras_fitted_to": if std::ptr::eq(fit, &cand) { "candidate" } else { "reference" },
-        "views": drawn.iter().map(|d| json!({"name": d.name, "size": match d.size { Size::Game => "game", _ => "close" }, "px": d.px, "camera": cam_json(&d.cam), "clip": "idle", "time": 0.0})).collect::<Vec<_>>(),
+        "views": drawn.iter().map(|d| json!({"name": d.name, "size": match d.size { Size::Game => "game", _ => "close" }, "px": d.px, "camera": cam_json(&d.cam), "clip": d.clip, "time": 0.0})).collect::<Vec<_>>(),
         "summary": summary,
         "notes": an.notes,
         "limits_are_provisional": true,

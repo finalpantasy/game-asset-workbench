@@ -128,6 +128,29 @@ Gotchas:
 - The glTF round trip does not keep the per-strand color attribute reliably; the scorer colors each connected piece itself.
 - Open on J: some bang ends near the eyes end blunt (the end test reads the hair layer underneath as a continuation), a few elbows where joined strands change direction, lower nape still busy.
 
+### Canonical card strips
+
+The Python card builder uses NumPy and Pillow and reads the same measurements as the Blender builder.
+
+```text
+python tools/lockkit/build_locks.py MEASURE/locks.json CARDS --mode cards
+gaw graft STOCK.glb --part hair --from CARDS/locks-hd.glb --locks MEASURE/locks.json --out CANDIDATE.glb
+```
+
+Each strip follows the measured surface and uses U across the card and V from 0 at the root to 1 at the tip. The builder splits broad locks along their cross-sections at the width set by `--max-width` and joins aligned runs before tapering each strip to a single vertex.
+
+`locks-hd.glb` embeds the 4096 × 4096 RGBA atlas and the build saves the same PNG beside it. Pass `--atlas STRANDS.png` to reuse a sheet with the roots at the top. Review the silhouette in the macro views and find the source locks and tips in `build.json`.
+
+### Check replacement coverage
+
+```text
+gaw hair-fit CARDS/locks-hd.glb --visible MEASURE/visible.bin --out-dir FIT
+```
+
+The report measures how many visible stock samples are within `--reach` of the replacement triangles in bind space. It gives the largest misses and an area-weighted estimate of replacement geometry outside reach. Use `--min-cover` to gate a build on a coverage percentage and `--mesh` to audit a named part of an assembled GLB. `--sample-step` subsamples the coverage check. The excess-area estimate still uses the full measurement.
+
+The front, right, and top maps show green covered samples, red gaps, and blue candidate probes outside reach. The check measures geometry. Review the alpha-cut silhouette in the macro views.
+
 ### Paint, assemble, check (game-ready GLB)
 
 `build_locks.py` also gives every strand its own tile in one `ATLAS` px atlas (`TILE_W` px around, length to scale, packed column first; texel density drops 4% per try until all fit). Each loop's UV runs around the tube and root to tip; caps sit on the side away from the head. It writes `strands.json` (tile, outward side, length, center per strand).
@@ -184,6 +207,18 @@ Cut-i (thin, 11-18): `mesh2` 9,840 tris (3,324 front, the same on the back, 3,19
 - Do not thicken `cut-raw.glb` before `finish_cards.py`. Builds e to h tried that: the back sheet would not limit-dissolve (155k tris kept) and Blender ran 7 minutes. Thickening the finished front costs nothing.
 - Builds e and f showed pink and green specks at the bang tips: wall strips stretched stock's fringe and stray tip texels. The texel refill above removed them.
 Not tested in game.
+
+### Shared strand field and forehead rim
+
+Run `grade_cap.py` with `--strand-mask` to include small hair islands such as Zidane's tail, then pass the emitted mask, assembled GLB, and matching stock `locks.json` to the strand painter.
+
+```text
+python tools/texkit/strand_paint.py --cross-mesh CANDIDATE.glb --locks MEASURE/locks.json --cap-mask CAP-mask.png --seal-hairline --out PAINTED.glb
+```
+
+Both atlases sample the same directions and stroke pattern in 3D, with a soft fade at the edge of the scalp mask. Separate atlas charts can carry distinct strokes, while canonical cards reuse one pattern. The painter protects alpha, atlas regions sampled by other meshes, and Zidane's three blink boxes.
+
+`--seal-hairline` snaps card rim vertices to the forehead curve within `--seal-max-gap` and skips moves that would fold or collapse a face. Use Python with NumPy, Pillow, and SciPy. The `.strands.json` report counts changed texels and rim moves.
 
 ## shells
 

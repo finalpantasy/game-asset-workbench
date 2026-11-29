@@ -38,7 +38,7 @@ Steps, in order, each into its own new folder: `guide` (render views with ID and
 
 - Use at least four views; two leave side and armpit texels unpainted.
 - Always pass a mask (`--mask-part`, `--mask-mesh`, `--mask-png`). A bake with no mask hits millions of texels outside the area you meant; with a mask the changed texels outside it are 0.
-- "torso" includes the belt and waist. Seams are only matched inside one mesh. Registration is one global similarity transform, so a local AI warp is not corrected.
+- "torso" includes the belt and waist. Seams are matched inside one mesh. Similarity registration aligns scale, rotation, and translation.
 - `--leak-check` and `FINAL-VERIFICATION.json` report what changed outside the mask. Read them.
 - `bake --step roundtrip` on stock is the quality floor: it bakes stock views onto a blanked atlas and measures the error. Eyes and brows stay soft.
 - The atlas must be blanked before a round-trip test, or stock colors leak into the "baked" result.
@@ -47,3 +47,13 @@ Steps, in order, each into its own new folder: `guide` (render views with ID and
 A packaged executable looks for `tools/uv_relayout.py` beside itself before using the source-checkout fallback. `gaw project --json` includes the resolved `relayout_script` path. Blender itself is still required for `relayout`; `pattern` remains built in.
 
 The MCP server exposes guide, register, paint, demo, and round-trip baking. [Texture baking MCP usage](../../../docs/mcp.md#texture-baking)
+
+### Align and guard repainted hair
+
+```text
+gaw bake MODEL.glb --step bake --view-dir GUIDES --paint front=PAINT.png --mask-mesh mesh2 --local-warp --paint-mask front=HAIR-mask.png --palette-guard --out-dir BAKED
+```
+
+`--local-warp` fits a bounded thin-plate spline after similarity registration and reports silhouette overlap before and after the fit. A white-on-black paint mask matches the rendered triangle selection, while transparent paint or a uniform background supplies the full silhouette. `--warp-max` limits the shift in guide pixels.
+
+`--palette-guard` builds a Lab hull from selected original texels, checks the projected footprint against depth and triangle IDs, and discards foreign color taps before mixing. Gaps take paint along the strand direction within their UV island or keep the original color when no donor is reachable. Guarded bakes default to zero padding. Add `--flow-seams` to feather edits along strands at UV seams where the physical directions agree. The pass keeps the original seam color step and retains its edits only when the measured seam difference improves. Read the rejected sample count, directional fills, and seam color differences in the report. Raise `--palette-tol` for a deliberate recolor that extends beyond the original Lab range.

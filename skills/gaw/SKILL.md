@@ -45,13 +45,20 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Turn "it looks messy" into places to fix (jagged edges, discoloration, seam stripes, direction breaks, dark gutters, smear, flat plastic, specks, stipple, hard layer cuts, hard flush card edges, fine wood-grain stripes) | `defects cand.glb --part NAME --ref stock.glb` | `references/defects.md` |
 | Pass or fail a candidate against stock on the defect numbers and the user's marked places (hair spec in `references/`; `deform-gate.json` is the skinned-model spec, reading `deform-check` with `"check": "deform"`; `new-model-gate-head.json` and `-torso.json` judge a new painted model by its own paint with `"baseline": "self"` and `"cut_regions": "skip"`) | `gate --spec GATE.json cand.glb` | `references/defects.md` (gate section) |
 | Look at the same close-up of every marked place for stock and each candidate, side by side (orbit or `gaw hair` turntable cameras, optional defect boxes) | `closelook --marks M.json --reference stock.glb --candidates A.glb B.glb` | `references/defects.md` (close-look section) |
+| Check winding, competing strand directions, and hair from under the chin, behind the ears, inside the bangs, or above the part | `defects --oblique-macros`, `closelook --oblique-macros` | `references/defects.md` |
 | Lay out UVs so nothing shares a texel | `pattern` (built in), `relayout` (Blender) | `references/layout.md` |
 | Paint on rendered pictures, bake to the atlas | `bake` | `references/layout.md` |
+| Align a repainted silhouette and reject skin or clothing colors before baking hair | `bake --local-warp --palette-guard` | `references/layout.md` |
 | Score a candidate against stock by eye-like difference | `judge` | `references/judge.md` |
 | Retexture or rebuild hair cards | `hair`, `judge --strands` | `references/hair-strap.md` |
 | Measure stock alpha-cut hair as locks (numbers), then rebuild it as smooth 3D strands in Blender, score it against stock, paint it, and skin it onto the model as a game-ready GLB | `locks MODEL.glb --out-dir D`, then `tools/lockkit` build, score, paint, assemble, review; or cut stock's cards to their alpha outline (`cut_cards.py`, `finish_cards.py`, `grade_cap.py` for the painted crown, current best) | `references/hair-strap.md` (locks section) |
 | Fix a belt strap or thin lines in paint | `strap-*`, `line-repaint`, `boundary-check`, `paint-fix`, `shells` | `references/hair-strap.md` |
 | Paint fine hair strands (traced along stock's paint flow, color kept) into an upscaled hair sheet, stitched across UV seams | `tools/texkit/strand_paint.py` | `references/hair-strap.md` (cut-u, cut-v) |
+| Turn measured locks into pointed hair cards with one reusable 4K strand atlas | `tools/lockkit/build_locks.py --mode cards` | `references/hair-strap.md` |
+| Measure how much of the stock hair surface a card build reaches before grafting | `hair-fit` | `references/hair-strap.md` |
+| Paint the cards, scalp and tail with one strand field and close a small forehead gap | `tools/texkit/strand_paint.py --cross-mesh` | `references/hair-strap.md` |
+| Measure replacement coverage and locate stray geometry against a locks measurement | `hair-fit` | `references/hair-strap.md` |
+| Swap hair or a named mesh between GLBs and rebind it to the base rig | `graft` | `references/weights.md` |
 | Make 4096 sheets from stock-size paint (local Real-ESRGAN, cutouts padded, alpha kept), then `swap` them in | `tools/texkit/upscale_sheets.py` | `references/ship.md` (texkit section) |
 | View a Lightning Returns capture GLB (one node per draw, texture hash per material) in switchable texture sets, or save it offscreen per set | `lrview MODEL.glb --set stock=DIR --set hd=DIR [--screenshot out_{set}.png]` | `references/lr.md` |
 | Write textures the game loads fast | `ship` | `references/ship.md` |
