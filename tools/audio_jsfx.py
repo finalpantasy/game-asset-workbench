@@ -210,6 +210,13 @@ def print_effect(source, settings, root, output, rate=48000, host=None, effects=
 
 
 def apply_effect(session, track, settings, root, output, host=None, effects=None, ffmpeg_name="ffmpeg", expected=None):
+    def process(source, rate, destination, scratch):
+        return render_source(source, settings, rate, root, destination, scratch, host, effects, ffmpeg_name)
+
+    return apply_revision(session, track, root, output, process, expected=expected)
+
+
+def apply_revision(session, track, root, output, process, expected=None):
     path = (root / session).resolve(strict=True)
     before, sources = load(path, root)
     digest = session_digest(before)
@@ -217,13 +224,12 @@ def apply_effect(session, track, settings, root, output, host=None, effects=None
         raise ValueError("The saved session changed. Open it again before applying the effect")
     track = sample(track, len(sources) - 1, "Track index")
     output = output_folder(root, output)
-    with TemporaryDirectory(prefix="gaw-jsfx-revision-", dir=output.parent) as temp:
+    with TemporaryDirectory(prefix="gaw-effect-revision-", dir=output.parent) as temp:
         scratch = Path(temp)
         ready = scratch / "ready"
         (ready / "stems").mkdir(parents=True)
         wet = ready / "stems/processed.wav"
-        report, recipe = render_source(sources[track], settings, before["sample_rate"], root, wet, scratch, host,
-                                       effects, ffmpeg_name)
+        report, recipe = process(sources[track], before["sample_rate"], wet, scratch)
         if load(path, root)[0] != before:
             raise ValueError("The saved session changed during the effect render")
         before["tracks"][track]["file"] = wet.relative_to(root).as_posix()

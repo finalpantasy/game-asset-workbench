@@ -142,6 +142,22 @@ Open the reference session, select a second session from **Saved sessions**, and
 
 The renderer attenuates the louder excerpt and checks the result. It uses integrated loudness or RMS for shorter passages. When there is too little signal to match, the clips play at their rendered levels. The project saves the comparison page, both WAVs, and a report under `comparisons/`. [Mix comparison commands](audio-mix.md#compare-and-verify-deliveries)
 
+## Print a stem through VST3 or CLAP
+
+In Advanced mode on Windows, open **VST3 and CLAP effects**, choose the plug-in and clip, then adjust the controls and select **Print to new session**.
+
+Download the recipe and choose **Load effect settings** to apply it in another song. Workbench and MCP look for 64-bit effects in Windows Common Files by default, with `GAW_VST3_DIR` and `GAW_CLAP_DIR` available for custom folders at launch.
+
+From a source checkout, build the native effect host first.
+
+```powershell
+python tools/build_native_audio_host.py
+```
+
+GAW processes the recording before applying clip edits, so the new session keeps the trims, fades, mix settings, and loop. Set **Tail samples** to capture the decay beyond the source and check the report for compensated delay and the SHA-256 hashes of the plug-in and rendered WAV.
+
+Find bundles with `gaw_audio_plugin_list` and read their effect IDs and controls with `gaw_audio_plugin_inspect` before passing a saved recipe, session, zero-based track index, and new output folder to `gaw_audio_plugin_apply`.
+
 ## CLI and MCP
 
 ### Exchange an audio session with another DAW

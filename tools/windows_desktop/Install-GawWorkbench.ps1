@@ -15,7 +15,8 @@ $version = (Get-Content -LiteralPath (Join-Path $package 'release-version.txt') 
 if ($version -notmatch '^(v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?|dev-[0-9a-f]{7,40})$') {
     throw 'This download has an invalid release version.'
 }
-foreach ($required in 'Game Asset Workbench.exe', 'gaw.exe', 'tools\audio_library.py', 'runtime\python\python.exe') {
+foreach ($required in 'Game Asset Workbench.exe', 'gaw.exe', 'tools\audio_library.py',
+    'tools\audio_native_effects.py', 'tools\gaw-native-audio-host.exe', 'runtime\python\python.exe') {
     if (!(Test-Path -LiteralPath (Join-Path $package $required) -PathType Leaf)) {
         throw "Extract the entire GAW Windows download. Missing $required."
     }

@@ -451,6 +451,16 @@ TOOLS = {
         Field("session", "file", "--session"), Field("track", "int", "--track"), Field("recipe", "file", "--recipe"),
         Field("output", "new_dir", "--out-dir"),
     ), report_file="effect-report.json"),
+    "gaw_audio_plugin_list": Tool("Find installed VST3 and CLAP bundles.", "native-fx", ("list",), options("text", "query")),
+    "gaw_audio_plugin_inspect": Tool("List effects in an installed bundle or inspect a selected effect's controls.",
+                                    "native-fx", ("inspect",), (
+        Field("bundle", "text", "--bundle"), *options("text", "effect-id"),
+    )),
+    "gaw_audio_plugin_apply": Tool("Print a VST3 or CLAP effect onto a stem in a new session revision.",
+                                  "native-fx", ("apply",), (
+        Field("session", "file", "--session"), Field("track", "int", "--track"), Field("recipe", "file", "--recipe"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="effect-report.json"),
     "gaw_audio_cue_compare": Tool("Render and compare two cue versions on the same timing and take-selection seed.",
                                   "cue", ("compare",), (
         Field("approved", "file", "--approved"), Field("candidate", "file", "--candidate"),
@@ -794,11 +804,12 @@ def call(name, arguments, config):
             "grade_cap": "lockkit/grade_cap.py",
             "strands": "texkit/strand_paint.py",
             "attack": "audio_attack.py", "mix-review": "audio_mix_review.py", "dawproject": "audio_dawproject.py",
-            "jsfx": "audio_jsfx.py", "reaper": "audio_reaper.py", "aaf": "audio_aaf.py",
+            "jsfx": "audio_jsfx.py", "native-fx": "audio_native_effects.py",
+            "reaper": "audio_reaper.py", "aaf": "audio_aaf.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / script)]
-        if tool.backend in {"attack", "mix-review", "dawproject", "jsfx", "reaper", "aaf"} or (tool.backend in {"mix", "session", "cue"} and tool.command[0] != "measure"):
+        if tool.backend in {"attack", "mix-review", "dawproject", "jsfx", "native-fx", "reaper", "aaf"} or (tool.backend in {"mix", "session", "cue"} and tool.command[0] != "measure"):
             argv.extend(["--project-root", str(config.root)])
         if tool.backend == "reaper":
             for key in ("projectconverter_lib", "projectconverter_java"):

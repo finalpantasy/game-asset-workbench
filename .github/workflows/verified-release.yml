@@ -36,6 +36,9 @@ jobs:
       - name: Build the JSFX effect host
         run: python tools/build_jsfx_host.py --out-dir target/jsfx
 
+      - name: Build the VST3 and CLAP effect host
+        run: python tools/build_native_audio_host.py --test-fixtures target/native-audio-fixtures
+
       - name: Build the optional REAPER converter for testing
         run: python tools/build_projectconverter.py
 
@@ -67,7 +70,8 @@ jobs:
               "audio_cues.py", "audio_cue_workshop.html", "audio_cue_workshop.js",
               "audio_library.py", "audio_library.html", "audio_library_studio.js", "audio_session.py",
               "audio_attack.py", "audio_mix_review.py", "audio_dawproject.py", "audio_ucs.py", "audio_provenance.py",
-              "audio_jsfx.py", "audio_reaper.py", "build_projectconverter.py", "audio_aaf.py", "audio-aaf-requirements.txt",
+              "audio_jsfx.py", "audio_native_effects.py", "audio_reaper.py", "build_projectconverter.py",
+              "audio_aaf.py", "audio-aaf-requirements.txt",
               "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
               "vfx_unity.py", "vfx_unity_mesh.cs",
               "vfx_flipbook.py", "vfx_render.js", "vfx_gpu.js", "vfx_physics.py",
@@ -106,6 +110,8 @@ jobs:
               z.write("target/jsfx/gaw-jsfx-host.exe", "tools/gaw-jsfx-host.exe")
               for path in sorted(Path("target/jsfx/licenses").glob("*.txt")):
                   z.write(path, "tools/licenses/jsfx/" + path.name)
+              z.write("target/native-audio-host/release/gaw-native-audio-host.exe", "tools/gaw-native-audio-host.exe")
+              z.write("target/native-audio-host/THIRD-PARTY-NOTICES.txt", "tools/licenses/native-audio/THIRD-PARTY-NOTICES.txt")
               for skill in ("gaw", "gaw-vfx", "gaw-orchestration"):
                   for path in sorted((Path("skills") / skill).rglob("*")):
                       if path.is_file() and "local" not in path.parts:
@@ -132,6 +138,8 @@ jobs:
           GAW_CUE_AUDIO_TOOLS="$bundle/tools" python tools/test_audio_cues.py
           GAW_DAWPROJECT_TOOLS="$bundle/tools" python tools/test_audio_dawproject.py
           GAW_JSFX_TOOLS="$bundle/tools" GAW_JSFX_TEST_HOST="$bundle/tools/gaw-jsfx-host.exe" python tools/test_audio_jsfx.py
+          GAW_TEST_NATIVE_TOOLS="$bundle/tools" GAW_TEST_NATIVE_FIXTURES="$(cygpath -m "$PWD/target/native-audio-fixtures")" \
+            "$bundle/runtime/python/python.exe" -B tools/test_audio_native_effects.py
           GAW_REAPER_TOOLS="$bundle/tools" GAW_TEST_PROJECTCONVERTER="$(cygpath -m "$PWD/target/projectconverter")" python tools/test_audio_reaper.py
           python -m venv "$bundle/attack-venv"
           "$bundle/attack-venv/Scripts/python.exe" -m pip install --disable-pip-version-check "librosa==0.11.0"
@@ -143,11 +151,11 @@ jobs:
           BUNDLE="$bundle" AUDIO_SMOKE="$sandbox" pwsh -NoProfile -Command '
               $launcher = & (Join-Path $env:BUNDLE "Install-GawWorkbench.ps1") -InstallRoot $env:AUDIO_SMOKE -NoShortcuts
               $project = Join-Path $env:AUDIO_SMOKE "startup-project"
-              $receipt = Join-Path $project "startup.json"
+              $receipt = Join-Path $env:AUDIO_SMOKE "startup.json"
               $args = "--project `"$project`" --smoke-test `"$receipt`""
               $app = Start-Process -FilePath $launcher -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
               $result = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
-              if ($app.ExitCode -ne 0 -or !$result.aaf -or !$result.jsfx) { throw "Audio Studio startup failed: $result" }
+              if ($app.ExitCode -ne 0 -or !$result.aaf -or !$result.jsfx -or !$result.native_effects) { throw "Audio Studio startup failed: $result" }
           '
           python "$bundle/tools/prop_portability/make_fixture.py" "$bundle/crate-fixture"
           pwsh -NoProfile -File "$bundle/tools/prop_portability/Verify-Prop.ps1" -Gaw "$bundle/gaw.exe" -Fixture "$bundle/crate-fixture"

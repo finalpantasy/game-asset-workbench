@@ -112,6 +112,8 @@ Use `gaw_audio_attack_review` with a session and a file of intended attack posit
 
 `gaw_audio_reaper_export` creates a new folder with an editable RPP, its WAVs, a ZIP, and a library reference. `gaw_audio_reaper_import` accepts a project-relative RPP and an optional original reference. It writes a new session and reports the source project hash. Configure ProjectConverter when starting MCP. [REAPER setup](audio-library.md#reaper-projects)
 
+Use `gaw_audio_plugin_list` to find installed VST3 and CLAP bundles. Call `gaw_audio_plugin_inspect` with a bundle and an optional effect ID to get the controls and plug-in hash. Pass a Studio effect recipe, saved session, zero-based track index, and new folder to `gaw_audio_plugin_apply`. The output contains a new session and the processed WAV. [Effect settings](audio-library.md#print-a-stem-through-vst3-or-clap)
+
 `gaw_audio_aaf_export` creates an AAF from a saved session. It returns clip positions, omitted muted tracks, and any common gain adjustment. Install pyaaf2 in the Python environment running MCP. [AAF setup](audio-library.md#export-aaf-for-ardour-or-logic-pro)
 
 Pass the original GAW archive as `reference` if another DAW drops the source records. The tool reports the number of restored links. Look in `import-report.json` for each matched source and its transform, including printed processing or stretching. [DAWproject exchange](audio-library.md#exchange-an-audio-session-with-another-daw)

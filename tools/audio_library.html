@@ -270,6 +270,30 @@ details summary { cursor: pointer; margin-bottom: 8px; }
                 <p id="jsfx-status" role="status"></p>
             </div>
         </details>
+        <details id="native-effects" class="panel" data-advanced hidden>
+            <summary>VST3 and CLAP effects</summary>
+            <div class="stack">
+                <div class="bar">
+                    <label>Plug-in <select id="native-bundle"></select></label>
+                    <button id="native-inspect" disabled>Load plug-in</button>
+                    <label>Effect <select id="native-effect" disabled></select></label>
+                    <button id="native-refresh">Refresh plug-ins</button>
+                    <label>Load effect settings <input id="native-recipe" type="file" accept=".json"></label>
+                </div>
+                <div id="native-controls" class="edit"></div>
+                <div class="bar">
+                    <label>Wet mix (%) <input id="native-mix" type="number" min="0" max="100" step="any" value="100"></label>
+                    <label>Tempo (BPM) <input id="native-tempo" type="number" min="20" max="300" step="any" value="120"></label>
+                    <label>Tail samples <input id="native-tail" type="number" min="0" step="1" value="0"></label>
+                </div>
+                <div class="bar">
+                    <button id="native-apply" disabled>Print to new session</button>
+                    <output id="native-target"></output>
+                    <a id="native-settings" download hidden>Download effect settings</a>
+                </div>
+                <p id="native-status" role="status"></p>
+            </div>
+        </details>
         <details id="dawproject" class="panel">
             <summary>DAWproject · Waveform Pro, Cubase, Studio One, Bitwig</summary>
             <div class="stack">

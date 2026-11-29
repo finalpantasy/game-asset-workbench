@@ -12,6 +12,7 @@ let past = [], future = [], savedSignature;
 let openedSession = "", openedSignature, openedDigest, stemReview = null, playbackMessage;
 let attackReview = null;
 let jsfxDetails = null;
+let nativeDetails = null;
 let reaperReady = false, aafReady = false;
 let tagAsset, ucsOffset = 0, ucsTotal = 0, ucsRequest = 0, ucsTimer, ucsLoading = false, ucsSaving = false;
 const ucsEditor = $("ucs-editor");
@@ -374,7 +375,7 @@ function showRange() {
     $("use-loop").checked = Boolean(loop);
 }
 
-function resetProject(spec, sources, name, digest = null, effectSettings = "") {
+function resetProject(spec, sources, name, digest = null, effectSettings = "", effectKind = "") {
     pause();
     document.title = name ? name + " · Orchestral Audio Studio" : "GAW Orchestral Audio Studio";
     openedSession = name;
@@ -399,8 +400,13 @@ function resetProject(spec, sources, name, digest = null, effectSettings = "") {
     $("session").value = project();
     $("bounce-link").hidden = true;
     $("comparison-link").hidden = true;
-    $("jsfx-settings").hidden = !effectSettings;
-    if (effectSettings) $("jsfx-settings").href = effectSettings;
+    $("jsfx-settings").hidden = true;
+    $("native-settings").hidden = true;
+    if (effectSettings) {
+        const link = $(effectKind === "native" ? "native-settings" : "jsfx-settings");
+        link.href = effectSettings;
+        link.hidden = false;
+    }
     showRange();
     select(clips.length ? 0 : -1);
     past = [snapshot()];
@@ -416,7 +422,7 @@ function resetProject(spec, sources, name, digest = null, effectSettings = "") {
 }
 
 async function revisions(selectedName = $("revisions").value) {
-    const {sessions, dawproject_exports: exports, jsfx, reaper, aaf} = await api("revisions");
+    const {sessions, dawproject_exports: exports, jsfx, reaper, aaf, native_effects: nativeEffects} = await api("revisions");
     $("revisions").replaceChildren(new Option("Saved sessions", ""), ...sessions.map(name => new Option(name, name)));
     $("revisions").value = sessions.includes(selectedName) ? selectedName : "";
     if (exports) {
@@ -424,6 +430,7 @@ async function revisions(selectedName = $("revisions").value) {
         $("dawproject-reference-field").hidden = false;
     }
     $("jsfx").hidden = jsfx !== true;
+    $("native-effects").hidden = nativeEffects !== true;
     reaperReady = reaper === true;
     $("reaper-setup").hidden = reaperReady;
     aafReady = aaf === true;
@@ -692,7 +699,7 @@ $("jsfx-apply").addEventListener("click", async () => {
         };
         const result = await api("jsfx-apply", {base, name, track, recipe, session_sha256: currentDigest});
         const session = await api("open?" + new URLSearchParams({name}));
-        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings, session.effect_kind);
         select(track);
         await revisions(base);
         jsfxMessage("Opened " + name + ". Compensated " + result.latency_samples + " samples of effect delay.");
@@ -701,6 +708,158 @@ $("jsfx-apply").addEventListener("click", async () => {
 });
 
 $("dawproject-file").addEventListener("change", buttons);
+const nativeMessage = message => { $("native-status").textContent = message; };
+
+async function refreshNativeBundles() {
+    if (busy) return;
+    const select = $("native-bundle"), previous = select.value;
+    setBusy(true);
+    try {
+        const {bundles} = await api("native-bundles");
+        select.replaceChildren(new Option("Choose a plug-in", ""), ...bundles.map(item =>
+            new Option(item.name + " · " + item.format.toUpperCase(), item.bundle)));
+        if (bundles.some(item => item.bundle === previous)) select.value = previous;
+        else select.dispatchEvent(new Event("change"));
+        if (!bundles.length) nativeMessage("Install a 64-bit effect in the VST3 or CLAP folder, then refresh.");
+    } catch (error) { nativeMessage(error.message); }
+    finally { setBusy(false); }
+}
+
+$("native-effects").addEventListener("toggle", () => {
+    if ($("native-effects").open && !$("native-bundle").options.length) refreshNativeBundles();
+});
+$("native-refresh").addEventListener("click", refreshNativeBundles);
+
+$("native-bundle").addEventListener("change", () => {
+    nativeDetails = null;
+    $("native-effect").replaceChildren();
+    $("native-controls").replaceChildren();
+    nativeMessage("");
+    buttons();
+});
+
+function showNativeControls(details, recipe) {
+    if (recipe?.plugin_sha256 && recipe.plugin_sha256 !== details.plugin_sha256) {
+        throw new Error("The plug-in binary changed since these settings were saved.");
+    }
+    const parameters = recipe?.parameters ?? {};
+    const specs = details.effect.params;
+    if (typeof parameters !== "object" || Array.isArray(parameters) ||
+        Object.entries(parameters).some(([id, value]) => !Number.isFinite(value) ||
+            !specs.some(param => param.id === id && value >= param.min && value <= param.max))) {
+        throw new Error("The saved settings contain an unknown parameter or an out-of-range value.");
+    }
+    $("native-controls").replaceChildren(...specs.map(param => {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        const current = details.values?.[param.id] ?? param.default;
+        label.textContent = param.name;
+        input.type = "number";
+        input.min = param.min;
+        input.max = param.max;
+        input.step = "any";
+        input.value = current;
+        input.dataset.initial = input.value;
+        input.dataset.param = param.id;
+        input.value = parameters[param.id] ?? current;
+        label.append(input);
+        return label;
+    }));
+    if (recipe) {
+        $("native-mix").value = (recipe.mix ?? 1) * 100;
+        $("native-tempo").value = recipe.tempo_bpm ?? 120;
+        $("native-tail").value = recipe.tail_samples ?? 0;
+    }
+    nativeDetails = details;
+    nativeMessage(details.effect.name);
+}
+
+async function loadNativeEffect() {
+    const effectId = $("native-effect").value;
+    nativeDetails = null;
+    $("native-controls").replaceChildren();
+    if (!effectId) { buttons(); return; }
+    setBusy(true);
+    try {
+        showNativeControls(await api("native-inspect", {bundle: $("native-bundle").value, effect_id: effectId}));
+    } catch (error) { nativeMessage(error.message); }
+    finally { setBusy(false); }
+}
+
+$("native-inspect").addEventListener("click", async () => {
+    setBusy(true);
+    nativeDetails = null;
+    $("native-effect").replaceChildren();
+    $("native-controls").replaceChildren();
+    try {
+        const {plugins} = await api("native-inspect", {bundle: $("native-bundle").value});
+        const effects = plugins.filter(plugin => !plugin.is_instrument);
+        $("native-effect").replaceChildren(new Option("Choose an effect", ""),
+            ...effects.map(plugin => new Option(plugin.name, plugin.id)));
+        nativeMessage(effects.length ? "" : "This plug-in has no audio effects.");
+    } catch (error) { nativeMessage(error.message); }
+    finally { setBusy(false); }
+});
+$("native-effect").addEventListener("change", loadNativeEffect);
+
+$("native-recipe").addEventListener("change", async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file || busy) return;
+    nativeDetails = null;
+    $("native-controls").replaceChildren();
+    setBusy(true);
+    try {
+        if (file.size > 128 * 1024) throw new Error("Choose settings up to 128 KiB.");
+        const recipe = JSON.parse(await file.text());
+        if (recipe?.schema_version !== 1 || typeof recipe.bundle !== "string" || typeof recipe.effect_id !== "string") {
+            throw new Error("Choose version 1 VST3 or CLAP settings.");
+        }
+        const details = await api("native-inspect", {bundle: recipe.bundle, effect_id: recipe.effect_id});
+        showNativeControls(details, recipe);
+        const bundle = $("native-bundle");
+        if (![...bundle.options].some(option => option.value === recipe.bundle)) {
+            bundle.add(new Option(recipe.bundle, recipe.bundle));
+        }
+        bundle.value = recipe.bundle;
+        $("native-effect").replaceChildren(new Option("Choose an effect", ""),
+            new Option(details.effect.name, details.effect.id));
+        $("native-effect").value = details.effect.id;
+    } catch (error) { nativeMessage(error.message); }
+    finally { setBusy(false); }
+});
+
+$("native-apply").addEventListener("click", async () => {
+    if ($("native-apply").disabled) return;
+    const base = openedSession, name = $("session").value, track = selected;
+    const sessionSha256 = openedDigest;
+    const mix = $("native-mix"), tempo = $("native-tempo"), tail = $("native-tail");
+    const controls = [...$("native-controls").querySelectorAll("input")];
+    if ([mix, tempo, tail, ...controls].some(input => !input.value || !input.validity.valid)) {
+        nativeMessage("Check the effect controls and render settings.");
+        return;
+    }
+    pause();
+    setBusy(true);
+    nativeMessage("Rendering the selected stem…");
+    try {
+        const recipe = {
+            schema_version: 1, bundle: nativeDetails.bundle, plugin_sha256: nativeDetails.plugin_sha256,
+            effect_id: nativeDetails.effect.id, mix: mix.valueAsNumber / 100, tempo_bpm: tempo.valueAsNumber,
+            tail_samples: tail.valueAsNumber,
+            parameters: Object.fromEntries(controls.filter(input => input.value !== input.dataset.initial)
+                .map(input => [input.dataset.param, input.valueAsNumber]))
+        };
+        const result = await api("native-apply", {base, name, track, recipe, session_sha256: sessionSha256});
+        const session = await api("open?" + new URLSearchParams({name}));
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings, session.effect_kind);
+        select(track);
+        await revisions(base);
+        nativeMessage("Opened " + name + ". Compensated " + result.latency_samples + " samples of effect delay.");
+    } catch (error) { nativeMessage(error.message); }
+    finally { setBusy(false); }
+});
+
 $("reaper-file").addEventListener("input", buttons);
 $("reaper-export").addEventListener("click", async () => {
     if ($("reaper-export").disabled) return;
@@ -734,7 +893,7 @@ $("reaper-import").addEventListener("click", async () => {
     try {
         const result = await api("import-reaper", {name, project: reaperProject, reference: reference || null});
         const session = await api("open?" + new URLSearchParams({name}));
-        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings, session.effect_kind);
         await revisions(name);
         $("reaper-name").value = "";
         message.textContent = ["Opened " + name + ".", ...result.notices].join(" ");
@@ -780,7 +939,7 @@ $("dawproject-import").addEventListener("click", async () => {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || response.statusText);
         const session = await api("open?name=" + encodeURIComponent(name));
-        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings, session.effect_kind);
         await revisions(name);
         $("dawproject-file").value = "";
         $("dawproject-name").value = "";
@@ -928,7 +1087,7 @@ $("open").addEventListener("click", async () => {
     setBusy(true);
     try {
         const data = await api("open?" + new URLSearchParams({name}));
-        resetProject(data.session, data.sources, name, data.session_sha256, data.effect_settings);
+        resetProject(data.session, data.sources, name, data.session_sha256, data.effect_settings, data.effect_kind);
         status("Opened " + name + ".");
     } catch (error) { status(error.message); }
     finally { setBusy(false); }
@@ -1078,6 +1237,13 @@ function buttons() {
     $("jsfx-inspect").disabled = busy || !$("jsfx-file").value.trim();
     $("jsfx-apply").disabled = !canReview || !jsfxDetails || selected < 0;
     $("jsfx-target").value = clips[selected] ? "Selected stem · " + clips[selected].name : "";
+    for (const id of ["native-bundle", "native-refresh", "native-recipe", "native-mix", "native-tempo", "native-tail"]) {
+        $(id).disabled = busy;
+    }
+    $("native-inspect").disabled = busy || !$("native-bundle").value;
+    $("native-effect").disabled = busy || $("native-effect").options.length <= 1;
+    $("native-apply").disabled = !canReview || !nativeDetails || selected < 0;
+    $("native-target").value = $("jsfx-target").value;
     $("dawproject-export").disabled = !canReview;
     $("dawproject-import").disabled = busy || !$("dawproject-file").files.length;
     $("dawproject-file").disabled = busy;

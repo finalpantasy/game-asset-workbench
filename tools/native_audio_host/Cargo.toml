@@ -1,0 +1,17 @@
+[package]
+name = "gaw-native-audio-host"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+transit-clap-host = { git = "https://github.com/transit-audio/transit", rev = "d2730524d4a498f69d28834ce3411826b84e88c1" }
+transit-vst3-host = { git = "https://github.com/transit-audio/transit", rev = "d2730524d4a498f69d28834ce3411826b84e88c1" }
+transit-dsp = { git = "https://github.com/transit-audio/transit", rev = "d2730524d4a498f69d28834ce3411826b84e88c1" }
+transit-host-common = { git = "https://github.com/transit-audio/transit", rev = "d2730524d4a498f69d28834ce3411826b84e88c1" }

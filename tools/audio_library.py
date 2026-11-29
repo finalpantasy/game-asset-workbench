@@ -25,6 +25,7 @@ import audio_attack
 import audio_cues
 import audio_dawproject
 import audio_jsfx
+import audio_native_effects
 import audio_mix_review
 import audio_reaper
 import audio_ucs
@@ -754,11 +755,14 @@ class Browser(BaseHTTPRequestHandler):
                 jsfx = self.server.jsfx_host.is_file() and self.server.jsfx_effects.is_dir()
                 return self.send(HTTPStatus.OK, {"sessions": revisions(root), "dawproject_exports": dawproject_exports(root),
                                                 "jsfx": jsfx, "aaf": audio_aaf.available(),
+                                                "native_effects": audio_native_effects.available(),
                                                 "reaper": audio_reaper.available(**self.server.projectconverter)})
             if route == "jsfx-effects":
                 result = audio_jsfx.list_effects(self.server.root, self.server.jsfx_host, self.server.jsfx_effects,
                                                  query.get("q", [""])[0])
                 return self.send(HTTPStatus.OK, result)
+            if route == "native-bundles":
+                return self.send(HTTPStatus.OK, audio_native_effects.bundles(query=query.get("q", [""])[0]))
             if route == "open":
                 root = self.server.root
                 path = revision_path(root, query.get("name", [""])[0])
@@ -767,6 +771,12 @@ class Browser(BaseHTTPRequestHandler):
                 settings = path.parent / "effect-settings.json"
                 if settings.is_file() and settings.resolve() == settings:
                     result["effect_settings"] = f"session/{path.parent.name}/effect-settings.json"
+                    try:
+                        recipe = read_json(settings, limit=128 * 1024)
+                        if isinstance(recipe, dict) and "bundle" in recipe:
+                            result["effect_kind"] = "native"
+                    except (OSError, ValueError):
+                        pass
                 return self.send(HTTPStatus.OK, result)
             if route.startswith("dawprojects/") and DAWPROJECT_EXPORT.fullmatch(route.removeprefix("dawprojects/")):
                 path = self.server.root / route
@@ -931,6 +941,16 @@ class Browser(BaseHTTPRequestHandler):
                         output = new_session_path(root, data["name"])
                         result = audio_jsfx.apply_effect(session, data["track"], data["recipe"], root, output,
                                                          host, effects, expected=data.get("session_sha256"))
+                    return self.send(HTTPStatus.OK, result)
+                if route == "native-inspect":
+                    result = audio_native_effects.inspect_bundle(data["bundle"], data.get("effect_id"))
+                    return self.send(HTTPStatus.OK, result)
+                if route == "native-apply":
+                    root = self.server.root
+                    session = revision_path(root, data["base"])
+                    output = new_session_path(root, data["name"])
+                    result = audio_native_effects.apply_effect(session, data["track"], data["recipe"], root, output,
+                                                              expected=data.get("session_sha256"))
                     return self.send(HTTPStatus.OK, result)
                 if route in ("export-dawproject", "export-aaf"):
                     root = self.server.root
