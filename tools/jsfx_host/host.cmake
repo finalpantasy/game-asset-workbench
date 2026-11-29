@@ -1,0 +1,7 @@
+add_executable(gaw-jsfx-host "${CMAKE_CURRENT_LIST_DIR}/main.cpp")
+target_compile_features(gaw-jsfx-host PRIVATE cxx_std_17)
+target_include_directories(gaw-jsfx-host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/json")
+target_link_libraries(gaw-jsfx-host PRIVATE ysfx::ysfx)
+if(MINGW)
+    target_link_options(gaw-jsfx-host PRIVATE -municode -static)
+endif()

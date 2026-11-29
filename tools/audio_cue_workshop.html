@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GAW Cue Workshop</title>
+<style>
+:root { color-scheme: dark; font: 15px system-ui,sans-serif; background: #11151d; color: #e7edf6;
+        --panel: #1a222e; --line: #364558; --muted: #acbacd; --mint: #9ee1cc; }
+* { box-sizing: border-box; }
+body { max-width: 1320px; margin: 0 auto; padding: clamp(13px,3vw,32px); }
+header, .row, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+header { justify-content: space-between; margin-bottom: 14px; }
+h1 { font-size: clamp(1.5rem,3vw,2rem); margin: 0; }
+h2 { font-size: 1rem; margin: 0; }
+p, output { margin: 0; color: var(--muted); overflow-wrap: anywhere; }
+a { color: var(--mint); }
+main { display: grid; grid-template-columns: minmax(255px, 330px) minmax(0,1fr); align-items: start; gap: 12px; }
+.stack, .box { display: grid; gap: 10px; min-width: 0; }
+.box { padding: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+.fields, .timing-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px; }
+.take { display: grid; grid-template-columns: minmax(85px,1fr) minmax(140px,3fr) repeat(2,minmax(70px,1fr)) auto; gap: 6px; align-items: end; }
+.take + .take { margin-top: 6px; }
+label { display: grid; gap: 4px; min-width: 0; }
+input, select, button { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 5px; background: #222e40; padding: 6px 8px; min-width: 0; }
+input:not([type=checkbox]), select { width: 100%; }
+button { cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+button.primary { background: var(--mint); color: #16322b; border-color: var(--mint); font-weight: 650; }
+.check { display: inline-flex; align-items: center; gap: 4px; }
+details summary { cursor: pointer; margin-bottom: 8px; }
+.file { flex: 1 1 160px; }
+.layer { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 6px; padding: 9px; min-width: 0; }
+.layer-title { display: grid; grid-template-columns: minmax(95px,2fr) minmax(96px,1fr) minmax(90px,1fr) auto; gap: 6px; align-items: end; }
+.timeline-lane { display: grid; grid-template-columns: 62px minmax(0,1fr); gap: 7px; align-items: center; margin: 4px 0; }
+.rail { position: relative; min-height: 25px; background: #101824; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+.event { height: 100%; position: absolute; border-left: 2px solid #f7d28b; }
+.clip-mark { position: absolute; min-width: 4px; height: 15px; top: 4px; background: var(--mint); border-radius: 3px; opacity: .75; }
+.clip-mark.muted { opacity: .30; }
+#played { margin: 0; padding-left: 22px; color: var(--muted); }
+#played li { overflow-wrap: anywhere; margin-bottom: 3px; }
+audio, video { width: 100%; }
+video { max-height: 360px; background: #101824; }
+[hidden] { display: none; }
+@media (max-width: 790px) { main { grid-template-columns: 1fr; } }
+@media (max-width: 490px) { .take, .layer-title { grid-template-columns: 1fr 1fr; } }
+</style>
+<header><h1>Cue Workshop</h1><a href="./">Orchestral Audio Studio</a></header>
+<main>
+    <aside class="box" aria-labelledby="timing-heading">
+        <h2 id="timing-heading">Timing</h2>
+        <label>Timing file <input id="timing-file" placeholder="protect-timing.json"></label>
+        <div class="row"><button id="open-timing">Open timing</button><button id="save-timing">Save new timing</button></div>
+        <details>
+            <summary>Import FFIX capture</summary>
+            <div class="stack">
+                <label>Capture folder <input id="capture" placeholder="captures/protect"></label>
+                <details><summary>Choose recorded anchors</summary><div class="fields" id="anchor-choices"></div></details>
+                <button id="import-capture">Import recorded timing</button>
+            </div>
+        </details>
+        <output id="timing-source"></output>
+        <div class="timing-fields">
+            <label>Sample rate <select id="rate"><option>44100</option><option selected>48000</option><option>96000</option></select></label>
+            <label>Duration in samples <input id="duration" type="number" min="2" step="1" value="96000"></label>
+            <div id="timing-marks" class="fields" style="grid-column: 1 / -1"></div>
+        </div>
+        <button id="edit-timing" hidden>Edit as manual timing</button>
+        <label>Variation seed <input id="seed" type="number" min="0" max="4294967295" step="1" value="0"></label>
+    </aside>
+    <div class="stack">
+        <section class="box" aria-labelledby="layer-heading">
+            <h2 id="layer-heading">Cue layers</h2>
+            <div class="row">
+                <label class="file">Cue ID <input id="cue-id" maxlength="64" value="spell"></label>
+                <label class="file">Recipe file <input id="recipe-file" placeholder="spell-recipe.json"></label>
+            </div>
+            <div class="row"><button id="open-recipe">Open recipe</button><button id="save-recipe">Save new recipe</button></div>
+            <div class="stack" id="layers"></div>
+            <button id="add-layer">Add layer</button>
+        </section>
+        <section class="box" aria-labelledby="preview-heading">
+            <h2 id="preview-heading">Preview</h2>
+            <div class="row">
+                <button id="plan">Show timing</button><button id="render" class="primary">Render cue</button>
+                <label class="check"><input id="picture" type="checkbox" disabled> Include capture footage</label>
+            </div>
+            <div class="row" id="jump" aria-label="Jump to cue phase"></div>
+            <div id="timeline" aria-label="Cue timeline"></div>
+            <audio id="preview" preload="metadata" controls aria-label="Rendered cue" hidden></audio>
+            <video id="replay" preload="metadata" controls aria-label="Cue with recorded FFIX picture" hidden></video>
+            <ol id="played" aria-label="Selected cue takes" hidden></ol>
+            <a id="manifest" href="" hidden>Open render report</a>
+            <div class="row">
+                <label class="file">Approved recipe file <input id="approved" placeholder="spell-approved.json"></label>
+                <button id="compare">Compare with approved</button>
+            </div>
+            <a id="comparison" href="" target="_blank" rel="noopener" hidden>Open blind A/B comparison</a>
+            <div class="row">
+                <label class="file">Event export folder <input id="event-folder" placeholder="spell-event-layers"></label>
+                <button id="export-events">Export event layers</button>
+            </div>
+            <p id="status" aria-live="polite">Assign takes to your cue layers.</p>
+        </section>
+    </div>
+</main>
+<script src="cue-workshop.js"></script>
+</html>

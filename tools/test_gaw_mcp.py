@@ -495,6 +495,8 @@ class McpTest(unittest.TestCase):
     def check_tool_schema(self, root, native=None, catalog=None):
         discover = self.exchange(root, [request(1, "tools/list")], native, catalog=catalog)
         listed = discover[1]["result"]["tools"]
+        by_name = {tool["name"]: tool for tool in listed}
+        self.assertEqual(len(by_name), len(listed))
         messages = []
         for tool in listed:
             name, schema = tool["name"], tool["inputSchema"]
@@ -506,7 +508,7 @@ class McpTest(unittest.TestCase):
         for message in messages:
             with self.subTest(case=message["id"]):
                 self.assertTrue(replies[message["id"]]["result"]["isError"])
-        return len(listed)
+        return by_name
 
     def test_vfx_particles_build_scene_and_runtime_from_editable_recipe(self):
         with TemporaryDirectory() as folder:
@@ -813,14 +815,27 @@ process.stdout.write(JSON.stringify(effect));
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 67)
+            tools = self.check_tool_schema(root)
+            search = tools["gaw_audio_library_search"]["inputSchema"]["properties"]
+            self.assertEqual(search["category"]["type"], "string")
+            tag = tools["gaw_audio_library_tag_ucs"]
+            self.assertFalse(tag["annotations"]["readOnlyHint"])
+            self.assertEqual(set(tag["inputSchema"]["required"]), {"catalog", "asset"})
+            fields = tag["inputSchema"]["properties"]
+            self.assertEqual(fields["cat_id"]["type"], "string")
+            self.assertEqual(fields["clear"]["type"], "boolean")
+            self.assertTrue(tools["gaw_audio_library_ucs_lookup"]["annotations"]["readOnlyHint"])
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),
                 request(2, "ping"),
+                call(3, "gaw_audio_library_ucs_lookup", query="WOODHndl"),
             ])
             self.assertIn("finite number", replies[1]["result"]["content"][0]["text"])
             self.assertEqual(replies[2]["result"], {})
+            lookup = replies[3]["result"]
+            self.assertFalse(lookup.get("isError"), lookup)
+            self.assertEqual([row["cat_id"] for row in lookup["structuredContent"]["report"]["results"]], ["WOODHndl"])
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_smrpg_mcp_recovers_from_invalid_requests_and_enforces_tool_schemas(self):
@@ -832,7 +847,7 @@ process.stdout.write(JSON.stringify(effect));
                 {"id": "sample", "name": "Sample", "kind": "Texture", "file": "sample.png"},
             ]}), encoding="utf-8")
             self.check_protocol(root, NATIVE, catalog)
-            self.assertEqual(self.check_tool_schema(root, NATIVE, catalog), 8)
+            self.assertEqual(len(self.check_tool_schema(root, NATIVE, catalog)), 8)
             invalid = [
                 ("smrpg_list_assets", {"query": 1}),
                 ("smrpg_list_assets", {"kind": "Other"}),

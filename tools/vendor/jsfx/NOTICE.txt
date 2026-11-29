@@ -1,0 +1,5 @@
+Saike Tight Compressor and its oversampling dependency
+Copyright (c) 2022 Joep Vanlier. Distributed under the accompanying MIT license.
+
+Source commit c1c98b5f5f505238ac4d21ee43f32daf6b885527
+https://github.com/JoepVanlier/JSFX/tree/c1c98b5f5f505238ac4d21ee43f32daf6b885527/Basics

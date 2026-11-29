@@ -1,0 +1,13 @@
+GAW JSFX Host
+
+Game Asset Workbench uses the Apache-2.0 YSFX DSP library
+https://github.com/JoepVanlier/ysfx/tree/5c3452fee62583aa3d1b7e877d0c758c4024af89
+
+The GAW build adds a standalone renderer and restricts YSFX file reads to the
+configured effects folder. It builds the portable EEL2 runtime and disables
+the YSFX plugin and graphics targets.
+
+YSFX incorporates Cockos WDL and EEL2. WAV and FLAC support uses dr_libs
+https://github.com/mackron/dr_libs/tree/f13cbcfd06afe7287f99b1bb5982cefdf3d6a974
+
+The host reads and writes JSON using nlohmann/json as bundled by YSFX.

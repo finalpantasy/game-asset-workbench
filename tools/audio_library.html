@@ -17,11 +17,15 @@ main { display: grid; grid-template-columns: minmax(280px,.85fr) minmax(0,1.55fr
 .panel { min-width: 0; border: 1px solid var(--line); padding: 13px; border-radius: 9px; background: var(--panel); }
 .stack { display: grid; gap: 11px; min-width: 0; }
 button, input, select { color: inherit; font: inherit; }
-button, input[type=text], input[type=number], select { background: #263446; border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
+button, input[type=text], input[type=number], input[type=search], select { background: #263446; border: 1px solid var(--line); border-radius: 5px; padding: 6px 9px; }
 button { cursor: pointer; }
 button:hover { border-color: var(--mint); }
 button:disabled { opacity: .55; cursor: default; }
 :focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+#studio-mode button[aria-pressed="true"] { background: var(--mint); color: #16322b; font-weight: 650; }
+body[data-mode="easy"] [data-advanced], body[data-mode="advanced"] [data-easy] { display: none; }
+#easy-volume { width: 100%; accent-color: var(--mint); }
+#easy-level { max-width: 340px; }
 #bounce { font-weight: 650; background: var(--mint); color: #16322b; }
 #search { flex: 1; min-width: 130px; }
 #library { max-width: 210px; }
@@ -31,6 +35,16 @@ button:disabled { opacity: .55; cursor: default; }
 small, #status, output, .muted { color: var(--muted); }
 .asset small, .clip small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #results .asset:hover { background: #202c3b; }
+.ucs-tag { max-width: 100%; margin-top: 4px; padding: 3px 6px; color: var(--mint); background: #213445;
+    font-size: .86rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#ucs-filter[hidden], #ucs-message:empty, #ucs-editor-status:empty { display: none; }
+#ucs-category { min-width: 0; max-width: 100%; }
+#ucs-editor { width: min(540px,calc(100% - 24px)); color: inherit; }
+#ucs-editor::backdrop { background: #090e18b8; }
+#ucs-editor label { display: grid; }
+#ucs-asset { overflow-wrap: anywhere; }
+#ucs-matches { width: 100%; }
+#ucs-save { background: var(--mint); color: #16322b; font-weight: 650; }
 audio { display: block; width: 100%; height: 38px; }
 #status { min-height: 1.4em; margin-top: 7px; overflow-wrap: anywhere; }
 #counter, #clock { font-variant-numeric: tabular-nums; }
@@ -67,20 +81,39 @@ label { display: flex; gap: 6px; align-items: center; }
 #zoom { width: 85px; accent-color: var(--mint); }
 #view-start { flex: 1 1 90px; max-width: 200px; accent-color: var(--mint); }
 #take-rate { font-variant-numeric: tabular-nums; color: var(--muted); }
+#stem-review[hidden], #inspector[hidden] { display: none; }
+#dawproject-reference-field[hidden] { display: none; }
+#reaper-status, #reaper-location { overflow-wrap: anywhere; }
+.stem-update { border-top: 1px solid var(--line); padding-top: 7px; overflow-wrap: anywhere; }
+.stem-update small { display: block; margin-top: 3px; }
 details summary { cursor: pointer; margin-bottom: 8px; }
-#bounce-link { color: var(--mint); }
+#bounce-link, #comparison-link, #cue-workshop { color: var(--mint); }
 @media (max-width: 790px) { body {padding: 12px;} main {grid-template-columns: 1fr;} #results {max-height: 340px;} }
 </style>
+<body data-mode="easy">
 <header>
     <h1>Orchestral Audio Studio</h1>
-    <div class="actions"><button id="sync">Sync libraries</button><output id="sync-state"></output></div>
+    <div class="actions"><a id="cue-workshop" href="cue-workshop" target="_blank" rel="noopener">Cue Workshop</a>
+        <div class="bar" id="studio-mode" role="group" aria-label="Studio mode">
+            <button id="mode-easy" aria-pressed="true">Easy</button>
+            <button id="mode-advanced" aria-pressed="false">Advanced</button>
+        </div>
+        <button id="sync">Sync libraries</button><output id="sync-state"></output></div>
 </header>
 <main>
     <aside class="panel stack" aria-labelledby="library-heading">
         <h2 id="library-heading">Audio library</h2>
-        <div class="bar"><input id="search" type="text" aria-label="Search audio" placeholder="Search strings, brass, takes…" maxlength="256">
+        <div class="bar"><input id="search" type="text" aria-label="Search audio" placeholder="Search names, stems, or tags…" maxlength="256">
             <select id="library" aria-label="Library filter"><option value="">All libraries</option></select></div>
+        <label id="ucs-filter" data-advanced hidden>UCS category <select id="ucs-category"></select></label>
+        <output id="ucs-message" role="status"></output>
         <div id="results" aria-label="Search results"></div>
+        <div class="bar" data-easy>
+            <button id="add-aligned" disabled>Add selected stems</button>
+            <button id="clear-stems" disabled>Clear selection</button>
+            <output id="aligned-count"></output>
+        </div>
+        <label data-easy><input id="recorded-starts" type="checkbox"> Use the exports’ recorded start times</label>
         <div class="bar"><button id="previous">Previous</button><button id="next">Next</button><output id="counter"></output></div>
         <p class="muted" id="preview-name">Select an asset to preview</p>
         <div id="waveform" aria-label="Preview waveform" hidden></div>
@@ -100,7 +133,10 @@ details summary { cursor: pointer; margin-bottom: 8px; }
             <h2 id="arrangement-heading">Arrangement</h2>
             <div class="bar">
                 <select id="revisions" aria-label="Saved sessions"><option value="">Saved sessions</option></select>
-                <button id="open" disabled>Open session</button><button id="new">New mix</button><output id="take-rate">48 kHz</output>
+                <button id="open" disabled>Open session</button><button id="new">New mix</button>
+                <button id="check-stems" data-advanced title="Sync the library and open a saved session first" disabled>Review stem updates</button>
+                <button id="compare-saved" data-advanced title="Compare the open session with another selected saved session" disabled>Compare saved mixes</button>
+                <output id="take-rate" data-advanced>48 kHz</output>
             </div>
             <div class="bar">
                 <button id="play" aria-keyshortcuts="Space" title="Play or pause (Space)" disabled>Play mix</button>
@@ -111,42 +147,91 @@ details summary { cursor: pointer; margin-bottom: 8px; }
             <div class="level">
                 <label>Monitor <input id="monitor" type="range" min="0" max="1" value=".5" step=".01"></label>
                 <meter id="meter" min="0" max="1" value="0" aria-label="Live monitor peak"></meter>
-                <label>Playhead sample <input id="frame" type="number" min="0" value="0" step="1"></label>
+                <label data-advanced>Playhead sample <input id="frame" type="number" min="0" value="0" step="1"></label>
             </div>
             <div class="bar">
                 <button id="undo" aria-keyshortcuts="Control+Z Meta+Z" disabled>Undo</button>
                 <button id="redo" aria-keyshortcuts="Control+Shift+Z Meta+Shift+Z" disabled>Redo</button>
-                <button id="split" aria-keyshortcuts="S" title="Split selected clip (S)" disabled>Split at playhead</button>
-                <label>Snap <select id="snap"><option value="0">Sample</option><option value=".01">10 ms</option>
+                <button id="split" data-advanced aria-keyshortcuts="S" title="Split selected clip (S)" disabled>Split at playhead</button>
+                <label data-advanced>Snap <select id="snap"><option value="0">Sample</option><option value=".01">10 ms</option>
                     <option value=".1">100 ms</option><option value="1">1 s</option></select></label>
                 <label>Zoom <input id="zoom" type="range" min="0" max="14" value="0" step="1"></label>
                 <input id="view-start" type="range" min="0" max="1" value="0" step="1" aria-label="Scroll timeline" hidden>
             </div>
             <div id="scale"><span id="begin">0 s</span><span id="end">0 s</span></div>
             <div id="clips"></div>
-            <p class="muted" id="empty">Add an audio file from the library to start.</p>
+            <p class="muted" id="empty"><span data-easy>Select stems in the library to start.</span>
+                <span data-advanced>Add an audio file from the library to start.</span></p>
             <details id="range"><summary>Audition range and game loop</summary>
                 <div class="bar">
-                    <label>Start sample <input id="range-in" type="number" min="0" value="0" step="1"></label>
-                    <label>End sample <input id="range-out" type="number" min="0" value="0" step="1"></label>
+                    <label data-advanced>Start sample <input id="range-in" type="number" min="0" value="0" step="1"></label>
+                    <label data-advanced>End sample <input id="range-out" type="number" min="0" value="0" step="1"></label>
                     <button id="mark-in">Mark in</button><button id="mark-out">Mark out</button>
                     <button id="play-range">Play range</button><label><input id="use-loop" type="checkbox"> Save as game loop</label>
+                    <label data-advanced><input id="compare-range" type="checkbox"> Use range for comparison</label>
                 </div>
             </details>
+            <a id="comparison-link" target="_blank" rel="noopener" hidden>Open A/B comparison</a>
         </section>
+        <section id="stem-review" class="panel stack" data-advanced hidden aria-labelledby="stem-review-heading">
+            <h2 id="stem-review-heading">Stem updates</h2>
+            <div id="stem-updates" class="stack"></div>
+            <div class="bar">
+                <button id="audition-approved" disabled>Hear saved mix</button>
+                <button id="audition-updated" disabled>Hear with updates</button>
+                <button id="compare-stems" disabled>Compare at matched levels</button>
+                <button id="apply-stems" disabled>Save selected to a new session</button>
+            </div>
+        </section>
+        <details id="attack-review" class="panel" data-advanced hidden>
+            <summary>Attack review</summary>
+            <div class="stack">
+                <div class="bar">
+                    <label>Reference clip <select id="attack-reference"></select></label>
+                    <label>Intended samples <input id="attack-targets" type="text" maxlength="384" placeholder="4800, 14400"></label>
+                    <button id="attack-mark">Add playhead</button>
+                </div>
+                <div id="attack-linked" class="bar" role="group" aria-label="Linked microphone clips"></div>
+                <div class="bar">
+                    <label>Search radius (ms) <input id="attack-radius" type="number" min="15" max="500" value="100"></label>
+                    <label>Tolerance (ms) <input id="attack-tolerance" type="number" min="1" max="30" value="5"></label>
+                    <button id="attack-scan" title="Open a saved session to review its attacks" disabled>Review attacks</button>
+                </div>
+                <p id="attack-result" role="status"></p>
+                <ul id="attack-readings" hidden></ul>
+                <div><button id="attack-apply" hidden>Apply timing edit</button></div>
+            </div>
+        </details>
+        <details id="mix-review" class="panel" data-advanced hidden>
+            <summary>Mix review</summary>
+            <div class="stack">
+                <div class="bar">
+                    <button id="mix-scan" title="Open a saved session to check its mix" disabled>Check mix</button>
+                    <label><input id="mix-scan-range" type="checkbox"> Use audition range</label>
+                </div>
+                <div id="mix-findings" hidden>
+                    <p id="mix-review-status" role="status"></p>
+                    <ul id="mix-passages" hidden></ul>
+                </div>
+            </div>
+        </details>
         <section class="panel stack" id="inspector" hidden aria-labelledby="clip-heading">
             <h2 id="clip-heading">Clip</h2>
             <div class="edit">
                 <label class="wide">Name<input id="clip-name" type="text" maxlength="80"></label>
-                <label>Timeline start (s)<input id="clip-at" type="number" min="0" max="1800" step="any"></label>
-                <label>Source in (s)<input id="clip-in" type="number" min="0" max="1800" step="any"></label>
-                <label>Source out (s)<input id="clip-out" type="number" min="0" max="1800" step="any" placeholder="End"></label>
-                <label>Gain (dB)<input id="clip-gain" type="number" min="-96" max="24" step=".1"></label>
-                <label>Pan / balance<input id="clip-pan" type="number" min="-1" max="1" step=".01"></label>
-                <label>Fade in (s)<input id="clip-fadein" type="number" min="0" max="1800" step="any"></label>
-                <label>Fade out (s)<input id="clip-fadeout" type="number" min="0" max="1800" step="any"></label>
-                <label>Window start (samples)<input id="clip-left" type="number" min="0" step="1"></label>
-                <label>Window end (samples)<input id="clip-right" type="number" min="1" step="1" placeholder="End"></label>
+                <label id="easy-level" class="wide" data-easy>Volume
+                    <input id="easy-volume" type="range" min="-96" max="24" step=".1" value="0">
+                    <output id="easy-volume-reading" for="easy-volume"></output>
+                </label>
+                <label data-advanced>Timeline start (s)<input id="clip-at" type="number" min="0" max="1800" step="any"></label>
+                <label data-advanced>Source in (s)<input id="clip-in" type="number" min="0" max="1800" step="any"></label>
+                <label data-advanced>Source out (s)<input id="clip-out" type="number" min="0" max="1800" step="any" placeholder="End"></label>
+                <label data-advanced>Gain (dB)<input id="clip-gain" type="number" min="-96" max="24" step=".1"></label>
+                <label data-advanced>Pan / balance<input id="clip-pan" type="number" min="-1" max="1" step=".01"></label>
+                <label data-advanced>Fade in (s)<input id="clip-fadein" type="number" min="0" max="1800" step="any"></label>
+                <label data-advanced>Fade out (s)<input id="clip-fadeout" type="number" min="0" max="1800" step="any"></label>
+                <label data-advanced>Window start (samples)<input id="clip-left" type="number" min="0" step="1"></label>
+                <label data-advanced>Window end (samples)<input id="clip-right" type="number" min="1" step="1" placeholder="End"></label>
                 <div class="actions"><label><input id="clip-mute" type="checkbox"> Mute</label><label><input id="clip-solo" type="checkbox"> Solo</label></div>
             </div>
             <div class="actions"><button id="duplicate">Duplicate clip</button><button id="remove">Remove clip</button></div>
@@ -158,11 +243,106 @@ details summary { cursor: pointer; margin-bottom: 8px; }
                 <button id="save" disabled>Save session</button>
                 <button id="bounce" disabled>Bounce mix</button>
             </div>
+            <label data-advanced><input id="export-stems" type="checkbox"> Include verified stems in bounce</label>
             <a id="bounce-link" target="_blank" rel="noopener" hidden>Open mastering review</a>
             <p id="status" role="status"></p>
         </section>
+        <details id="jsfx" class="panel" data-advanced hidden>
+            <summary>JSFX effects</summary>
+            <div class="stack">
+                <div class="bar">
+                    <label>Effect <input id="jsfx-file" type="text" list="jsfx-files" maxlength="480"></label>
+                    <datalist id="jsfx-files"></datalist>
+                    <button id="jsfx-inspect" disabled>Load controls</button>
+                    <label>Load effect settings <input id="jsfx-recipe" type="file" accept=".json"></label>
+                </div>
+                <div id="jsfx-sliders" class="edit"></div>
+                <div class="bar">
+                    <label>Wet mix (%) <input id="jsfx-mix" type="number" min="0" max="100" step="any" value="100"></label>
+                    <label>Tempo (BPM) <input id="jsfx-tempo" type="number" min="20" max="300" step="any" value="120"></label>
+                    <label>Tail samples <input id="jsfx-tail" type="number" min="0" step="1" value="0"></label>
+                </div>
+                <div class="bar">
+                    <button id="jsfx-apply" disabled>Print to new session</button>
+                    <output id="jsfx-target"></output>
+                    <a id="jsfx-settings" download hidden>Download effect settings</a>
+                </div>
+                <p id="jsfx-status" role="status"></p>
+            </div>
+        </details>
+        <details id="dawproject" class="panel">
+            <summary>DAWproject · Waveform Pro, Cubase, Studio One, Bitwig</summary>
+            <div class="stack">
+                <div class="bar">
+                    <label>DAWproject file <input id="dawproject-file" type="file" accept=".dawproject"></label>
+                    <label>New session name <input id="dawproject-name" type="text" maxlength="64" placeholder="Optional"></label>
+                    <button id="dawproject-import" disabled>Import DAWproject</button>
+                </div>
+                <label id="dawproject-reference-field" hidden>Original GAW export
+                    <input id="dawproject-reference" type="text" list="dawproject-exports" placeholder="Optional project path">
+                </label>
+                <datalist id="dawproject-exports"></datalist>
+                <div class="bar">
+                    <button id="dawproject-export" title="Open a saved session first" disabled>Export saved session</button>
+                    <a id="dawproject-download" download hidden>Download DAWproject</a>
+                </div>
+                <p id="dawproject-status" role="status"></p>
+            </div>
+        </details>
+        <details id="reaper" class="panel">
+            <summary>REAPER projects</summary>
+            <div class="stack">
+                <p id="reaper-setup" class="muted" hidden>Run <code>python tools/build_projectconverter.py</code> to enable REAPER exchange, then reload Studio.</p>
+                <div class="bar">
+                    <button id="reaper-export" disabled>Export saved session</button>
+                    <a id="reaper-download" download hidden>Download REAPER project and audio</a>
+                </div>
+                <output id="reaper-location"></output>
+                <div class="edit">
+                    <label class="wide">REAPER project path inside this audio project
+                        <input id="reaper-file" type="text" placeholder="reaper-edits/session.rpp">
+                    </label>
+                    <label>New session name <input id="reaper-name" type="text" maxlength="64" placeholder="Optional"></label>
+                    <label>Original GAW export <input id="reaper-reference" type="text" list="dawproject-exports" placeholder="Optional project path"></label>
+                </div>
+                <div class="bar"><button id="reaper-import" disabled>Import REAPER edits</button></div>
+                <p id="reaper-status" role="status"></p>
+            </div>
+        </details>
+        <details id="aaf" class="panel">
+            <summary>AAF · Ardour and Logic Pro</summary>
+            <div class="stack">
+                <p id="aaf-setup" class="muted" hidden>Run <code>python -m pip install --require-hashes -r tools/audio-aaf-requirements.txt</code> in Studio’s Python environment, then restart Studio.</p>
+                <div class="bar">
+                    <button id="aaf-export" disabled>Export saved session</button>
+                    <a id="aaf-download" download hidden>Download AAF</a>
+                </div>
+                <p id="aaf-status" role="status"></p>
+            </div>
+        </details>
     </div>
 </main>
+<dialog id="ucs-editor" class="panel" aria-labelledby="ucs-title">
+    <div class="stack">
+        <h2 id="ucs-title">UCS tag</h2>
+        <p id="ucs-asset"></p>
+        <p id="ucs-current" class="muted"></p>
+        <label>Search the UCS taxonomy
+            <input id="ucs-query" type="search" maxlength="256" placeholder="CatID, category, or synonym" autofocus>
+        </label>
+        <label>Matching CatIDs <select id="ucs-matches" size="6"></select></label>
+        <div class="bar">
+            <button id="ucs-previous">Previous codes</button><button id="ucs-next">Next codes</button>
+            <output id="ucs-count"></output>
+        </div>
+        <p id="ucs-editor-status" class="muted" role="status"></p>
+        <div class="bar">
+            <button id="ucs-save">Save tag</button><button id="ucs-clear">Clear correction</button>
+            <button id="ucs-cancel">Cancel</button>
+        </div>
+    </div>
+</dialog>
 <script src="wavesurfer.js"></script>
 <script src="studio.js"></script>
+</body>
 </html>

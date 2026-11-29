@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GAW Mix Comparison</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui,sans-serif; background: #11151d; color: #e7edf6; }
+* { box-sizing: border-box; }
+body { max-width: 720px; margin: auto; padding: clamp(14px,4vw,36px); }
+h1 { margin: 0 0 8px; font-size: clamp(1.5rem,4vw,2rem); }
+p { margin: 0; }
+main { display: grid; gap: 15px; }
+.muted, #status { color: #acbacd; }
+.panel { display: grid; gap: 14px; border: 1px solid #364558; border-radius: 9px; padding: 16px; background: #1a222e; }
+.controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+button { color: inherit; font: inherit; cursor: pointer; background: #263446; border: 1px solid #364558; border-radius: 5px; padding: 7px 13px; }
+button[aria-pressed="true"] { background: #9ee1cc; border-color: #9ee1cc; color: #16322b; }
+:focus-visible { outline: 2px solid #9ee1cc; outline-offset: 2px; }
+audio { width: 100%; display: block; }
+[hidden] { display: none; }
+</style>
+<main>
+    <header>
+        <h1>Mix comparison</h1>
+        <p class="muted" id="range"></p>
+    </header>
+    <section class="panel" aria-label="Listening comparison">
+        <div class="controls">
+            <button id="a" aria-pressed="true" aria-keyshortcuts="A">A</button>
+            <button id="b" aria-pressed="false" aria-keyshortcuts="B">B</button>
+            <button id="reveal" aria-pressed="false">Reveal versions</button>
+        </div>
+        <div id="cue-markers" class="controls" aria-label="Cue markers" hidden></div>
+        <audio id="approved" src="approved.wav" controls preload="metadata" hidden></audio>
+        <audio id="candidate" src="candidate.wav" controls preload="metadata" hidden></audio>
+        <p id="levels"></p>
+        <p id="status" role="status" hidden></p>
+    </section>
+</main>
+<script id="data" type="application/json"><!-- COMPARE_DATA --></script>
+<script>
+"use strict";
+const byId = id => document.getElementById(id);
+const data = JSON.parse(byId("data").textContent);
+const buttons = [byId("a"), byId("b")];
+const labels = ["A", "B"];
+const versions = {approved: "Approved", candidate: "Candidate"};
+const order = Math.random() < .5 ? ["approved", "candidate"] : ["candidate", "approved"];
+const players = order.map(byId);
+let selected = 0, revealed = false;
+
+const seconds = frame => (frame / data.sample_rate).toFixed(3) + " s";
+const value = data.range;
+byId("range").textContent = seconds(value.start_sample) + " to " + seconds(value.end_sample) + " in both cues";
+byId("range").title = "Samples " + value.start_sample + " to " + value.end_sample + " (exclusive)";
+const match = data.match;
+const method = match.method === "integrated_lufs" ? "integrated loudness" : "RMS";
+byId("levels").textContent = match.matched ? "Level matched · " + match.difference_db.toFixed(2) +
+    " dB difference by " + method : "Level match unavailable. Playback uses rendered levels.";
+
+function update() {
+    players.forEach((player, i) => {
+        const label = revealed ? labels[i] + " · " + versions[order[i]] : labels[i];
+        buttons[i].textContent = label;
+        buttons[i].setAttribute("aria-pressed", i === selected);
+        player.setAttribute("aria-label", "Play " + label);
+        player.hidden = i !== selected;
+    });
+    byId("reveal").setAttribute("aria-pressed", revealed);
+    byId("reveal").textContent = revealed ? "Hide versions" : "Reveal versions";
+}
+
+function reportError(message) {
+    byId("status").textContent = message;
+    byId("status").hidden = !message;
+}
+
+function switchTo(index) {
+    if (selected === index) return;
+    const previous = players[selected], next = players[index];
+    const wasPlaying = !previous.paused && !previous.ended;
+    const position = previous.currentTime;
+    previous.pause();
+    next.volume = previous.volume;
+    next.muted = previous.muted;
+    next.playbackRate = previous.playbackRate;
+    next.currentTime = position;
+    selected = index;
+    reportError("");
+    update();
+    if (wasPlaying) {
+        next.play().catch(error => {
+            if (selected === index && error.name !== "AbortError") reportError("Press Play to resume this version.");
+        });
+    }
+}
+
+buttons.forEach((button, i) => button.addEventListener("click", () => switchTo(i)));
+for (const [phase, frame] of Object.entries(data.markers ?? {})) {
+    if (frame < value.start_sample || frame >= value.end_sample) continue;
+    const button = document.createElement("button");
+    button.textContent = phase[0].toUpperCase() + phase.slice(1);
+    button.title = "Jump to sample " + frame;
+    button.addEventListener("click", () => { players[selected].currentTime = (frame - value.start_sample) / data.sample_rate; });
+    byId("cue-markers").append(button);
+    byId("cue-markers").hidden = false;
+}
+players.forEach(player => player.addEventListener("error", () => reportError("Could not load a comparison WAV.")));
+byId("reveal").addEventListener("click", () => { revealed = !revealed; update(); });
+window.addEventListener("keydown", event => {
+    const key = event.key.toLowerCase();
+    if (event.repeat || event.ctrlKey || event.metaKey || event.altKey || !["a", "b"].includes(key)) return;
+    switchTo(key === "a" ? 0 : 1);
+});
+update();
+</script>
+</html>

@@ -78,6 +78,11 @@ summary { cursor: pointer; }
                 <summary>Loop seam</summary>
                 <audio id="seam-audio" controls preload="none" aria-label="Loop seam"></audio>
             </details>
+            <details id="stem-delivery" hidden>
+                <summary>Verified stems</summary>
+                <p id="stem-proof"></p>
+                <ul id="stem-files"></ul>
+            </details>
         </section>
         <section class="panel" aria-labelledby="track-heading">
             <div class="track-header">
@@ -201,6 +206,20 @@ player.addEventListener("loadedmetadata", () => {
 });
 $("level-match").disabled = [levels("master"), levels("premaster")].some(row => row.integrated_lufs === null);
 $("level-match").addEventListener("input", updatePlayer);
+if (report.stem_delivery) {
+    const {verification, stems} = report.stem_delivery;
+    $("stem-delivery").hidden = false;
+    $("stem-proof").textContent = verification.sample_exact ? "Stems sum to the premaster with zero measured residual." :
+        "Stems sum to the premaster within one 24-bit step. Residual peak " + verification.peak_error_dbfs.toFixed(2) + " dBFS.";
+    for (const stem of stems) {
+        const item = document.createElement("li"), link = document.createElement("a");
+        link.textContent = "Download " + stem.name;
+        link.href = stem.file;
+        link.download = "";
+        item.append(link);
+        $("stem-files").append(item);
+    }
+}
 if (report.master.peak_limited) {
     $("master-status").textContent = "The true-peak ceiling limited the applied gain.";
 } else {
@@ -220,7 +239,7 @@ player.addEventListener("timeupdate", playhead);
 function drawTracks() {
     const ends = session.tracks.map((t, i) =>
         t.at_sample + (t.window?.end_sample ?? ((t.out_sample ?? trackLengths[i]) - t.in_sample)) - (t.window?.start_sample ?? 0));
-    timelineFrames = Math.max(1, ...ends);
+    timelineFrames = Math.max(session.minimum_samples ?? 1, ...ends);
     $("timeline-end").textContent = seconds(timelineFrames).toFixed(3) + " s";
     const solo = session.tracks.some(t => t.solo);
     $("tracks").replaceChildren(...session.tracks.map((track, i) => {
@@ -259,7 +278,7 @@ function showClip() {
     for (const name of ["gain_db", "pan"]) $(name).value = track[name];
     for (const name of ["mute", "solo"]) $(name).checked = track[name];
     $("remove").disabled = session.tracks.length === 1;
-    $("duplicate").disabled = session.tracks.length === 16;
+    $("duplicate").disabled = session.tracks.length >= 64;
     showBands("clip", track.eq);
     drawTracks();
 }

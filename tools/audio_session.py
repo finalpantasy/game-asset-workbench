@@ -1,13 +1,17 @@
 """Inspect and edit Music Workshop sessions without changing their sources."""
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from subprocess import TimeoutExpired
 import sys
 from tempfile import TemporaryDirectory
 
-from audio_mix import MAX_SECONDS, MAX_TRACKS, clip_span, fields, normalize_session, read_session, sample, stage_stem, wav_layout
+from audio_mix import (
+    MAX_SECONDS, MAX_TRACKS, clip_span, fields, file_digest, normalize_session, read_session, sample,
+    stage_stem, wav_layout,
+)
 
 
 def source_info(path, rate):
@@ -19,6 +23,10 @@ def source_info(path, rate):
 
 def load(path, root):
     return normalize_session(read_session(path, root), root)
+
+
+def session_digest(session):
+    return hashlib.sha256(json.dumps(session, sort_keys=True, allow_nan=False).encode("utf-8")).hexdigest()
 
 
 def inspect(path, root):
@@ -46,21 +54,35 @@ def validate_known(session, sources, decoded=None):
             _, left, right = clip_span(track, known, rate)
             ends.append(track["at_sample"] + right - left)
     loop = session["loop"]
-    if loop and len(ends) == len(sources) and loop["end_sample"] > max(ends):
+    if loop and len(ends) == len(sources) and loop["end_sample"] > max(session.get("minimum_samples", 0), *ends):
         raise ValueError("The game loop ends after the arrangement")
 
 
-def frame_count(source, rate, ffmpeg):
-    count = source_info(source, rate)["samples"]
-    if count is not None:
-        return count
+def source_shape(source, rate, ffmpeg):
+    info = source_info(source, rate)
+    if info["samples"] is not None:
+        return info["channels"], info["samples"]
     with TemporaryDirectory(prefix="gaw-timeline-") as tmp:
-        return stage_stem(argparse.Namespace(ffmpeg=ffmpeg), source, rate, Path(tmp) / "source.wav")[2]
+        _, channels, frames = stage_stem(argparse.Namespace(ffmpeg=ffmpeg), source, rate, Path(tmp) / "source.wav")
+    return channels, frames
 
 
 def edit(path, recipe, root, ffmpeg):
+    return apply_edits(path, read_session(recipe, root), root, ffmpeg)
+
+
+def apply_edits(path, recipe, root, ffmpeg):
     session, sources = load(path, root)
-    edits = fields(read_session(recipe, root), ("edits",), "Edit recipe").get("edits")
+    recipe = fields(recipe, ("edits", "requires"), "Edit recipe")
+    if "requires" in recipe:
+        required = fields(recipe["requires"], ("session_sha256", "sources"), "Edit requirements")
+        if required.get("session_sha256") != session_digest(session):
+            raise ValueError("The session changed after the edit was proposed. Review it again.")
+        by_name = {track["file"]: source for track, source in zip(session["tracks"], sources, strict=True)}
+        for name, digest in fields(required.get("sources"), by_name, "Reviewed sources").items():
+            if file_digest(by_name[name]) != digest:
+                raise ValueError("A reviewed audio source changed. Review it again.")
+    edits = recipe.get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 128:
         raise ValueError("Supply 1–128 timeline edits")
     rate = session["sample_rate"]
@@ -95,7 +117,7 @@ def edit(path, recipe, root, ffmpeg):
             continue
         source = sources[index]
         if source not in known:
-            known[source] = frame_count(source, rate, ffmpeg)
+            known[source] = source_shape(source, rate, ffmpeg)[1]
         _, left, right = clip_span(track, known[source], rate)
         at = track["at_sample"]
         end = at + right - left

@@ -1,5 +1,7 @@
 # Build output
 target/
+tools/windows_desktop/bin/
+tools/windows_desktop/obj/
 
 # Run output
 out/

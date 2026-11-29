@@ -371,8 +371,92 @@ TOOLS = {
     "gaw_audio_mix": Tool("Edit and mix stems and bounce a measured stereo master. Supply a session or project-relative stems.",
                           "mix", ("render",), (
         Field("session", "file", "--session", True), Field("stems", "strings", "--stem", True),
+        Field("export_stems", "bool", "--export-stems", True),
         Field("output", "new_dir", "--out-dir"),
     ), report_file="mix-report.json"),
+    "gaw_audio_mix_compare": Tool("Render and level-match two saved mixes for a blind A/B review at the same timeline position.",
+                                  "mix", ("compare",), (
+        Field("approved", "file", "--approved"), Field("candidate", "file", "--candidate"),
+        *options("int", "start", "end"), Field("output", "new_dir", "--out-dir"),
+    ), report_file="compare-report.json"),
+    "gaw_audio_mix_verify_stems": Tool("Measure whether aligned WAV stems reconstruct a reference mix and write the audible residual.",
+                                       "mix", ("verify-stems",), (
+        Field("reference", "file", "--reference"), Field("stems", "strings", "--stem"), Field("output", "new_dir", "--out-dir"),
+    ), (0, 2), report_file="stem-verification.json"),
+    "gaw_audio_cue_import_ffix": Tool("Turn recorded FFIX battle cues into sample-indexed cast, charge, impact, and tail markers.",
+                                      "cue", ("import-ffix",), (
+        Field("capture", "dir", "--capture"), Field("output", "new_file", "--output"),
+        *options("int", "sample-rate"), *options("text", "cast", "charge", "impact", "tail"),
+    )),
+    "gaw_audio_cue_plan": Tool("Inspect the exact start and selected take for each layer of a cue.",
+                               "cue", ("plan",), (
+        Field("recipe", "file", "--recipe"), Field("timing", "file", "--timing"), *options("int", "seed"),
+    )),
+    "gaw_audio_cue_render": Tool("Render a layered cue. Reuse the verified cached bundle when the selected audio and timing match.",
+                                 "cue", ("render",), (
+        Field("recipe", "file", "--recipe"), Field("timing", "file", "--timing"), Field("cache", "dir", "--cache"),
+        *options("int", "seed"), Field("picture", "bool", "--picture", True),
+    ), read_only=False),
+    "gaw_audio_cue_export_events": Tool("Print selected, edited WAV layers and their event-relative sample offsets.",
+                                       "cue", ("export-events",), (
+        Field("recipe", "file", "--recipe"), Field("timing", "file", "--timing"), *options("int", "seed"),
+        Field("output", "new_dir", "--out-dir"),
+    ), read_only=False),
+    "gaw_audio_attack_review": Tool("Measure attacks near intended cue points and propose a reversible edit for linked microphones.",
+                                    "attack", (), (
+        Field("session", "file", "--session"), Field("targets", "file", "--targets"),
+        Field("output", "new_file", "--output", True),
+    ), read_only=False),
+    "gaw_audio_mix_review": Tool("Find low-mid hotspots, contributing clips, and audible tails beyond the loop end.",
+                                 "mix-review", (), (
+        Field("session", "file", "--session"), *options("int", "start", "end"), *options("number", "threshold-db"),
+    )),
+    "gaw_audio_library_place_stems": Tool("Plan sample-aligned placements from recorded stem origins, including pickups.",
+                                           "library", ("place-stems",), (
+        Field("catalog", "file", "--catalog"), Field("assets", "strings", "--asset"), *options("int", "sample-rate"),
+    )),
+    "gaw_audio_dawproject_export": Tool("Pack an editable DAWproject arrangement with embedded WAVs and GAW session settings.",
+                                        "dawproject", ("export",), (
+        Field("session", "file", "--session"), Field("output", "new_file", "--output"),
+    )),
+    "gaw_audio_dawproject_import": Tool("Open a portable DAWproject audio arrangement as a new GAW session.",
+                                        "dawproject", ("import",), (
+        Field("project", "file", "--project"), Field("output", "new_dir", "--out-dir"),
+        Field("reference", "file", "--reference", True),
+        *options("int", "sample-rate"),
+    )),
+    "gaw_audio_reaper_export": Tool("Make an editable REAPER project, downloadable media bundle, and DAWproject reference.",
+                                    "reaper", ("export",), (
+        Field("session", "file", "--session"), Field("output", "new_dir", "--out-dir"),
+    )),
+    "gaw_audio_reaper_import": Tool("Import a REAPER audio arrangement as a new GAW session using local project media.",
+                                    "reaper", ("import",), (
+        Field("project", "file", "--project"), Field("output", "new_dir", "--out-dir"),
+        Field("reference", "file", "--reference", True), *options("int", "sample-rate"),
+    )),
+    "gaw_audio_aaf_export": Tool("Export an AAF with the audible clips and embedded 24-bit audio for Ardour or Logic Pro.",
+                                  "aaf", (), (
+        Field("session", "file", "--session"), Field("output", "new_file", "--output"),
+    )),
+    "gaw_audio_jsfx_list": Tool("Find effects in the configured JSFX folder, including REAPER's extensionless files.",
+                               "jsfx", ("list",), options("text", "query")),
+    "gaw_audio_jsfx_inspect": Tool("Inspect JSFX controls in the configured effects folder.", "jsfx", ("inspect",), (
+        Field("effect", "text", "--effect"),
+    )),
+    "gaw_audio_jsfx_render": Tool("Print a JSFX recipe to a new WAV with latency compensation.", "jsfx", ("render",), (
+        Field("source", "file", "--source"), Field("recipe", "file", "--recipe"), *options("int", "sample-rate"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="effect-report.json"),
+    "gaw_audio_jsfx_apply": Tool("Print a JSFX effect onto one stem in a new session revision.", "jsfx", ("apply",), (
+        Field("session", "file", "--session"), Field("track", "int", "--track"), Field("recipe", "file", "--recipe"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="effect-report.json"),
+    "gaw_audio_cue_compare": Tool("Render and compare two cue versions on the same timing and take-selection seed.",
+                                  "cue", ("compare",), (
+        Field("approved", "file", "--approved"), Field("candidate", "file", "--candidate"),
+        Field("timing", "file", "--timing"), Field("cache", "dir", "--cache"), *options("int", "seed"),
+        Field("output", "new_dir", "--out-dir"),
+    ), report_file="compare-report.json"),
     "gaw_audio_meter": Tool("Measure integrated loudness, loudness range, and true peak.", "mix", ("measure",), (
         Field("audio", "file"),
     )),
@@ -389,13 +473,34 @@ TOOLS = {
     "gaw_audio_library_sync": Tool("Sync registered audio libraries, with optional incremental reuse of a prior catalog.", "library", ("sync",), (
         Field("previous", "file", "--previous", True), Field("output", "new_dir", "--out-dir"),
     ), report_file="sync-report.json"),
-    "gaw_audio_library_search": Tool("Search a local audio catalog by filename, folder, and library.", "library", ("search",), (
-        Field("catalog", "file", "--catalog"), *options("text", "query", "library"), *options("int", "limit", "offset"),
+    "gaw_audio_library_search": Tool("Search local audio by filename, library, stem, or UCS CatID, category, and synonyms.", "library", ("search",), (
+        Field("catalog", "file", "--catalog"), *options("text", "query", "library", "category"), *options("int", "limit", "offset"),
     )),
+    "gaw_audio_library_ucs_lookup": Tool("Find UCS CatIDs by category, subcategory, or synonym.", "library", ("ucs",), (
+        *options("text", "query", "category"), *options("int", "limit", "offset"),
+    )),
+    "gaw_audio_library_tag_ucs": Tool("Set a UCS CatID on a catalog asset, or pass clear=true to remove its correction.", "library", ("tag-ucs",), (
+        Field("catalog", "file", "--catalog"), Field("asset", "text", "--asset"),
+        *options("text", "cat-id"), *options("bool", "clear"),
+    ), read_only=False),
     "gaw_audio_library_arrange": Tool("Copy registered audio assets into a project and write a Music Workshop session.", "library", ("arrange",), (
         Field("catalog", "file", "--catalog"), Field("layout", "file", "--layout"),
         Field("output", "new_dir", "--out-dir"),
     ), report_file="import-report.json"),
+    "gaw_audio_library_review_stems": Tool("Compare a saved session's source copies to current exports and return IDs for safe replacements.",
+                                           "library", ("review-stems",), (
+        Field("catalog", "file", "--catalog"), Field("session", "file", "--session"),
+    )),
+    "gaw_audio_library_revise_stems": Tool("Apply selected stem approvals from a fresh review to a new session, preserving source trims and loop timing.",
+                                           "library", ("revise-stems",), (
+        Field("catalog", "file", "--catalog"), Field("session", "file", "--session"),
+        Field("approvals", "strings", "--approval"), Field("output", "new_dir", "--out-dir"),
+    ), report_file="import-report.json"),
+    "gaw_audio_library_compare_stems": Tool("Render a level-matched A/B review of selected stem replacements before saving a new take.",
+                                            "library", ("compare-stems",), (
+        Field("catalog", "file", "--catalog"), Field("session", "file", "--session"),
+        Field("approvals", "strings", "--approval"), *options("int", "start", "end"), Field("output", "new_dir", "--out-dir"),
+    ), report_file="compare-report.json"),
     "gaw_face_fit_setup": Tool("Create editable facial controls in a new Blender file.", "blender", ("setup",), (
         Field("scene", "file"), Field("output", "new_file"), Field("object", "text", "--object"),
         Field("config", "file", "--config"),
@@ -684,20 +789,33 @@ def call(name, arguments, config):
     else:
         script = {
             "audio": "audio_review.py", "remaster": "audio_remaster.py", "mix": "audio_mix.py",
-            "library": "audio_library.py", "session": "audio_session.py",
+            "library": "audio_library.py", "session": "audio_session.py", "cue": "audio_cues.py",
             "cards": "lockkit/build_locks.py", "cut_cards": "lockkit/cut_cards.py",
             "grade_cap": "lockkit/grade_cap.py",
             "strands": "texkit/strand_paint.py",
+            "attack": "audio_attack.py", "mix-review": "audio_mix_review.py", "dawproject": "audio_dawproject.py",
+            "jsfx": "audio_jsfx.py", "reaper": "audio_reaper.py", "aaf": "audio_aaf.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
-        backend = [sys.executable, "-B", str(SCRIPTS / script)]
-        if name == "gaw_audio_mix" or tool.backend == "session":
+        backend = [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / script)]
+        if tool.backend in {"attack", "mix-review", "dawproject", "jsfx", "reaper", "aaf"} or (tool.backend in {"mix", "session", "cue"} and tool.command[0] != "measure"):
             argv.extend(["--project-root", str(config.root)])
-        if tool.backend == "library" and name != "gaw_audio_library_search":
-            if config.audio_library_config is None:
+        if tool.backend == "reaper":
+            for key in ("projectconverter_lib", "projectconverter_java"):
+                if value := getattr(config, key, None):
+                    argv.extend(["--" + key.replace("_", "-"), str(value)])
+        if tool.backend == "jsfx":
+            for key in ("jsfx_host", "jsfx_effects"):
+                if value := getattr(config, key, None):
+                    argv.extend(["--" + key.replace("_", "-"), str(value)])
+        if tool.backend == "library" and tool.command[0] not in {"ucs", "place-stems"}:
+            subcommand = tool.command[0]
+            registry = config.audio_library_config
+            if registry is None and subcommand != "search":
                 raise ValueError("Set --audio-library-config to a trusted registry when starting the server")
-            argv.extend(["--config", str(config.audio_library_config)])
-            if name == "gaw_audio_library_arrange":
+            if registry is not None and (subcommand != "search" or registry.is_file()):
+                argv.extend(["--config", str(registry)])
+            if subcommand in {"arrange", "review-stems", "revise-stems", "compare-stems"}:
                 argv.extend(["--project-root", str(config.root)])
         if name == "gaw_audio_loop":
             argv.extend(["--pymusiclooper", config.pymusiclooper])
@@ -814,6 +932,10 @@ def main():
     parser.add_argument("--gaw", default=str(packaged) if packaged.is_file() else "gaw")
     parser.add_argument("--ffix-library", type=Path, help="Trusted FFIX reference library with its query helper")
     parser.add_argument("--audio-library-config", type=Path, help="Trusted local audio library registry")
+    parser.add_argument("--jsfx-host", type=Path, help="Path to the GAW JSFX host")
+    parser.add_argument("--jsfx-effects", type=Path, help="Local JSFX effects folder")
+    parser.add_argument("--projectconverter-lib", type=Path, help="Trusted local ProjectConverter runtime")
+    parser.add_argument("--projectconverter-java", help="Trusted Java 25 executable")
     parser.add_argument("--blender", default="blender")
     parser.add_argument("--pymusiclooper", default="pymusiclooper")
     parser.add_argument("--fadtk", default="fadtk")
@@ -821,6 +943,9 @@ def main():
     args.root = args.root.resolve()
     if args.audio_library_config is not None:
         args.audio_library_config = args.audio_library_config.resolve()
+    for key in ("jsfx_host", "jsfx_effects", "projectconverter_lib"):
+        if value := getattr(args, key):
+            setattr(args, key, value.resolve())
     if not args.root.is_dir():
         parser.error("--root needs an existing project directory")
     if args.ffix_library is not None:

@@ -1,0 +1,8 @@
+The optional REAPER exchange uses Jürgen Moßgraber's ProjectConverter 1.2.14.
+Source at d198808772f0b076d04db022eb8ae7d63a09b537:
+https://github.com/git-moss/ProjectConverter/tree/d198808772f0b076d04db022eb8ae7d63a09b537
+ProjectConverter is licensed under LGPL-3.0. Its copyright notice and license
+are in that source archive. The local build keeps its own JAR and license.
+build_projectconverter.py records the changes needed for console use and
+fractional linear fades. GAW loads the separate JAR at runtime and does not
+include ProjectConverter, its dependency JARs, or Java in the GAW download.

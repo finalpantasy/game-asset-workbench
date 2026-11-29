@@ -1,0 +1,12 @@
+Universal Category System (UCS) 8.2.1 English category list
+https://universalcategorysystem.com/
+
+The Universal Category System category list is in the public domain.
+The bundled CSV is the list distributed by jmrsound/ucs-tools at commit
+2e307eb9aa4743a7a666426a9f70dcd08d393b40.
+
+Source file
+https://github.com/jmrsound/ucs-tools/blob/2e307eb9aa4743a7a666426a9f70dcd08d393b40/src/ucs_tools/data/ucs_v8.2.1.csv
+
+Git blob a47fdb858f8906fcbe2c599cf68cf78dd4d3a758
+SHA-256 aebc8bf4f8b0dd7cafc1231c25b6664250087ab1acb8d4e6ed18ef8bf9d47986

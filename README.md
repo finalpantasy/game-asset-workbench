@@ -1,6 +1,6 @@
 # Game Asset Workbench (GAW)
 
-**Rust tools that AI assistants and people use to remaster 3D game assets: models, UVs and textures. Final Fantasy IX (Memoria engine) is the first game it supports.**
+**A workspace for creating and remastering game models, textures, effects, and audio. AI assistants use the same tools through MCP and the command line.**
 
 Compare two versions of a model, find every pixel and vertex that changed, unwrap it onto a clean sewing-pattern UV layout, and check an HD retexture before it goes near the game. Every tool runs from the command line and writes plain files and JSON, so an AI assistant can drive it, read the results and fix its own mistakes. People get a native egui/wgpu window for the same tools, including a page for marking what is wrong so the AI knows where to look.
 
@@ -11,6 +11,12 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 *Compare: Finish v29 against Belt v53d at field size. 1,890,745 pixels changed, all of them paint. The panel says which parts of the model hold the changes and which parts are untouched.*
 
 > **Not affiliated with Square Enix.** This repo ships no game data: no models, no textures, no extracted files. You bring your own legally obtained copy of the game. Final Fantasy is a trademark of Square Enix. The screenshots show the tool running on local exports from the author's own copy.
+
+## Install on Windows
+
+Extract the Windows x64 release and open **Game Asset Workbench.exe**. Double-click **Install Game Asset Workbench.cmd** to add it to Start and the desktop. [Windows releases](https://github.com/finalpantasy/game-asset-workbench/releases)
+
+Open separate tabs for songs, textures, models, and scene patches. Drag a tab out of the window to put it beside your other work. Drag it back or choose **Window → Dock workspace**. Press **Ctrl+N** to open another Workbench window. Use `gaw.exe` for the command-line tools.
 
 ## What it does
 
@@ -33,7 +39,7 @@ Today it is built and tested on Final Fantasy IX character GLB exports. The GLB,
 - **Face Fit for Blender** moves named head landmarks within a painted mask and saves the result as a shape key. [Set up facial controls](skills/gaw/references/inspect.md#fit-head-landmarks-in-blender).
 - **Audio review** measures a music loop seam, writes a listening preview, and ranks renders for an orchestra listening review. [Review audio with PyMusicLooper and FADtk](docs/audio-review.md).
 - **Music Workshop** edits and mixes stems, masters to a loudness target and true-peak ceiling, and opens a browser studio for comparing bounces. [Mix and master music](docs/audio-mix.md).
-- **Orchestral Audio Studio** syncs sample libraries and reopens saved mixes on a waveform timeline with clip moves, trims, splits, and undo. [Arrange orchestral audio](docs/audio-library.md)
+- **Orchestral Audio Studio** syncs rendered stems, edits up to 64 clips, reviews revisions and loop seams, and exchanges projects with other DAWs. [Arrange orchestral audio](docs/audio-library.md)
 - **Audio remaster review** profiles bandwidth and checks timeline and loop preservation after an offline repair. [Review Apollo and AudioSR trials](docs/audio-review.md#decide-which-sources-to-restore).
 - **Hair tool** (`hair`): rebuild hair cards from a flow field with strand-aligned UVs and a strand synthesizer, plus checks across UV seams.
 - **Hair remaster tools** build pointed cards that share a reusable 4K atlas, measure coverage against stock, paint strands across cards and scalp, and graft a donor onto the base rig. Review hard-to-see gaps with five oblique macro cameras. [Hair workflows](skills/gaw/references/hair-strap.md#canonical-card-strips)

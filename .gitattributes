@@ -1,0 +1,4 @@
+# Preserve the pinned upstream files, including their line endings and whitespace.
+tools/vendor/ucs-8.2.1.csv -text -whitespace
+tools/vendor/jsfx/Tight_Compressor.jsfx -text -whitespace
+tools/vendor/jsfx/saike_upsamplers.jsfx-inc -text -whitespace

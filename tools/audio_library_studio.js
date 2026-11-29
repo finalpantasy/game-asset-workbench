@@ -1,12 +1,23 @@
 "use strict";
 const $ = id => document.getElementById(id);
 const cache = new Map();
-const maximumClips = 16;
+const maximumClips = 64;
+const alignedStems = new Map();
 let rate = 48000, clips = [], master = {}, loop = null;
+let minimumSamples = 0;
 let offset = 0, selected = -1, queryTimer, requestId = 0, busy = false;
 let context, monitor, analyser, graph = [], startClock = null, playhead = 0, stopFrame = 0, animation, requestCount = 0;
 let cursorStart = 0, gesture, decodeQueue = Promise.resolve(), loadingGeneration = 0;
 let past = [], future = [], savedSignature;
+let openedSession = "", openedSignature, openedDigest, stemReview = null, playbackMessage;
+let attackReview = null;
+let jsfxDetails = null;
+let reaperReady = false, aafReady = false;
+let tagAsset, ucsOffset = 0, ucsTotal = 0, ucsRequest = 0, ucsTimer, ucsLoading = false, ucsSaving = false;
+const ucsEditor = $("ucs-editor");
+const ucsMatches = $("ucs-matches");
+const ucsPageSize = 50;
+const ucsLabel = tag => tag.cat_id + " · " + tag.category + " / " + tag.subcategory;
 const meterData = new Float32Array(256);
 const preview = $("preview");
 const waveform = window.WaveSurfer?.create({container: "#waveform", height: 42, waveColor: "#719bb0",
@@ -20,6 +31,23 @@ const project = () => "mix-" + new Date().toISOString().slice(0, 19).replace(/[T
 const status = message => { $("status").textContent = message; };
 $("session").value = project();
 
+function setStudioMode(mode) {
+    document.body.dataset.mode = mode;
+    for (const key of ["easy", "advanced"]) $("mode-" + key).setAttribute("aria-pressed", String(mode === key));
+}
+
+try {
+    if (localStorage.getItem("gaw-studio-mode") === "advanced") setStudioMode("advanced");
+} catch (error) {
+    // The page still works when the browser disables storage.
+}
+for (const mode of ["easy", "advanced"]) $("mode-" + mode).addEventListener("click", () => {
+    setStudioMode(mode);
+    try { localStorage.setItem("gaw-studio-mode", mode); } catch (error) {}
+    offset = 0;
+    refresh();
+});
+
 async function api(route, data) {
     const response = await fetch(route, data === undefined ? {} : {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data)
@@ -29,9 +57,155 @@ async function api(route, data) {
     return body;
 }
 
+function tagButtons() {
+    $("ucs-query").disabled = ucsSaving;
+    ucsMatches.disabled = ucsSaving || ucsLoading;
+    $("ucs-save").disabled = ucsSaving || ucsLoading || !ucsMatches.value;
+    $("ucs-clear").disabled = ucsSaving || tagAsset?.ucs?.source !== "manual";
+    $("ucs-previous").disabled = ucsSaving || ucsLoading || !ucsOffset;
+    $("ucs-next").disabled = ucsSaving || ucsLoading || ucsOffset + ucsPageSize >= ucsTotal;
+    $("ucs-cancel").disabled = ucsSaving;
+}
+
+async function loadUcsMatches(offset = 0) {
+    ucsOffset = offset;
+    const request = ++ucsRequest;
+    const params = new URLSearchParams({q: $("ucs-query").value, offset});
+    ucsLoading = true;
+    $("ucs-editor-status").textContent = "";
+    tagButtons();
+    try {
+        const data = await api("ucs?" + params);
+        if (!ucsEditor.open || request !== ucsRequest) return;
+        ucsTotal = data.total;
+        ucsMatches.replaceChildren(...data.results.map(tag => new Option(ucsLabel(tag), tag.cat_id)));
+        if (data.results.length === 1) ucsMatches.selectedIndex = 0;
+        $("ucs-count").value = data.total
+            ? (offset + 1) + "–" + (offset + data.results.length) + " of " + data.total
+            : "No matching CatIDs";
+    } catch (error) {
+        if (request === ucsRequest && ucsEditor.open) {
+            ucsMatches.replaceChildren();
+            ucsTotal = 0;
+            $("ucs-count").value = "";
+            $("ucs-editor-status").textContent = error.message;
+        }
+    } finally {
+        if (request === ucsRequest) {
+            ucsLoading = false;
+            tagButtons();
+        }
+    }
+}
+
+function editUcsTag(row, name) {
+    if (ucsSaving) return;
+    tagAsset = row;
+    const source = {filename: "Filename tag", metadata: "Embedded tag", manual: "Manual correction"};
+    $("ucs-asset").textContent = name;
+    $("ucs-current").textContent = row.ucs ? source[row.ucs.source] + " · " + ucsLabel(row.ucs) : "Untagged";
+    $("ucs-query").value = row.ucs?.cat_id || "";
+    $("ucs-count").value = "";
+    ucsMatches.replaceChildren();
+    ucsEditor.showModal();
+    loadUcsMatches();
+}
+
+async function saveUcsTag(catId) {
+    const identifier = tagAsset.id;
+    ucsSaving = true;
+    $("ucs-editor-status").textContent = "";
+    tagButtons();
+    try {
+        const result = await api("tag-ucs", {asset: identifier, cat_id: catId});
+        $("ucs-message").value = catId ? "Saved " + result.ucs.cat_id + " for " + $("ucs-asset").textContent
+            : "Cleared the UCS correction for " + $("ucs-asset").textContent;
+        ucsEditor.close();
+        offset = 0;
+        await library();
+        (document.getElementById("ucs-" + identifier) || $("ucs-category")).focus();
+    } catch (error) {
+        (ucsEditor.open ? $("ucs-editor-status") : $("ucs-message")).textContent = error.message;
+    } finally {
+        ucsSaving = false;
+        tagButtons();
+    }
+}
+
+$("ucs-query").addEventListener("input", () => {
+    clearTimeout(ucsTimer);
+    ++ucsRequest;
+    ucsLoading = true;
+    tagButtons();
+    ucsTimer = setTimeout(() => loadUcsMatches(), 130);
+});
+ucsMatches.addEventListener("change", tagButtons);
+$("ucs-previous").addEventListener("click", () => loadUcsMatches(ucsOffset - ucsPageSize));
+$("ucs-next").addEventListener("click", () => loadUcsMatches(ucsOffset + ucsPageSize));
+$("ucs-save").addEventListener("click", () => saveUcsTag(ucsMatches.value));
+$("ucs-clear").addEventListener("click", () => saveUcsTag(null));
+$("ucs-cancel").addEventListener("click", () => ucsEditor.close());
+ucsEditor.addEventListener("cancel", event => { if (ucsSaving) event.preventDefault(); });
+ucsEditor.addEventListener("close", () => { clearTimeout(ucsTimer); ++ucsRequest; });
+
+function addLibraryClips(rows, positions = new Map()) {
+    if (busy || !rows.length) return false;
+    if (clips.length + rows.length > maximumClips) {
+        status("The mix accepts up to " + maximumClips + " clips.");
+        return false;
+    }
+    pause();
+    for (const row of rows) {
+        const name = row.path.split("/").at(-1).slice(0, 80);
+        clips.push({source: {id: row.id, url: "audio/" + row.id, bytes: row.size, seconds: row.seconds,
+            samples: row.rate === rate && row.seconds !== null ? Math.round(row.seconds * rate) : null},
+            name, at_sample: positions.get(row.id) ?? 0, in_sample: 0, out_sample: null, gain_db: 0, pan: 0,
+            fade_in_samples: 0, fade_out_samples: 0, mute: false, solo: false, eq: []});
+    }
+    select(clips.length - 1);
+    checkpoint();
+    loadWaveforms();
+    return true;
+}
+
+function clearAlignedStems() {
+    alignedStems.clear();
+    for (const input of $("results").querySelectorAll("input[data-easy]")) input.checked = false;
+    buttons();
+}
+
+$("add-aligned").addEventListener("click", async () => {
+    const rows = [...alignedStems.values()];
+    if (!$("recorded-starts").checked) {
+        if (addLibraryClips(rows)) clearAlignedStems();
+        return;
+    }
+    let plan;
+    setBusy(true);
+    try {
+        plan = await api("place-stems", {assets: rows.map(row => row.id), sample_rate: rate});
+        if (plan.preroll_samples && clips.length) {
+            throw new Error("Start a new mix to keep the pickup that begins before cue time zero.");
+        }
+    } catch (error) {
+        status(error.message);
+        return;
+    } finally {
+        setBusy(false);
+    }
+    if (addLibraryClips(rows, new Map(plan.layout.clips.map(clip => [clip.id, clip.at_sample])))) {
+        clearAlignedStems();
+        const pickup = plan.preroll_samples ? " Kept " + plan.preroll_samples + " samples before cue zero." : "";
+        const missing = plan.missing_origin.length ? " " + plan.missing_origin.length + " exports use cue time zero." : "";
+        status("Placed " + rows.length + " stems." + pickup + missing);
+    }
+});
+$("clear-stems").addEventListener("click", clearAlignedStems);
+
 async function library() {
     const request = ++requestId;
-    const params = new URLSearchParams({q: $("search").value, library: $("library").value, offset});
+    const category = document.body.dataset.mode === "advanced" ? $("ucs-category").value : "";
+    const params = new URLSearchParams({q: $("search").value, library: $("library").value, category, offset});
     const data = await api("catalog?" + params);
     if (request !== requestId) return;
     const current = $("library").value;
@@ -39,6 +213,11 @@ async function library() {
     $("library").replaceChildren(new Option("All libraries", ""), ...data.libraries.map(entry =>
         new Option(entry.label + (entry.online ? "" : " (offline)"), entry.id)));
     $("library").value = current;
+    if (data.ucs_categories && $("ucs-filter").hidden) {
+        $("ucs-category").replaceChildren(new Option("All categories", ""), new Option("Untagged", "UNTAGGED"),
+            ...data.ucs_categories.map(category => new Option(category, category)));
+        $("ucs-filter").hidden = false;
+    }
     $("results").replaceChildren(...data.results.map(row => {
         const item = document.createElement("div");
         item.className = "asset";
@@ -50,6 +229,17 @@ async function library() {
         meta.textContent = (labels[row.library] || row.library) +
             (row.seconds === null ? "" : " · " + row.seconds.toFixed(2) + " s");
         label.append(title, meta);
+        if (data.ucs_categories) {
+            const tag = document.createElement("button");
+            tag.id = "ucs-" + row.id;
+            tag.className = "ucs-tag";
+            tag.dataset.advanced = "";
+            tag.textContent = row.ucs ? ucsLabel(row.ucs) : "Add UCS tag";
+            tag.title = row.ucs ? ucsLabel(row.ucs) : tag.textContent;
+            tag.setAttribute("aria-label", "Edit UCS tag for " + name);
+            tag.addEventListener("click", () => editUcsTag(row, name));
+            label.append(tag);
+        }
         const previewButton = document.createElement("button");
         previewButton.textContent = "Preview";
         previewButton.setAttribute("aria-label", "Preview " + name);
@@ -70,21 +260,21 @@ async function library() {
             }
         });
         const add = document.createElement("button");
+        add.dataset.advanced = "";
         add.textContent = "Add";
         add.setAttribute("aria-label", "Add " + name);
-        add.addEventListener("click", () => {
-            if (clips.length >= maximumClips) { status("The mixer accepts up to 16 clips."); return; }
-            pause();
-            const clip = {source: {id: row.id, url: "audio/" + row.id, bytes: row.size,
-                seconds: row.seconds, samples: row.rate === rate && row.seconds !== null ? Math.round(row.seconds * rate) : null},
-                name: name.slice(0, 80), at_sample: 0, in_sample: 0, out_sample: null, gain_db: 0, pan: 0,
-                fade_in_samples: 0, fade_out_samples: 0, mute: false, solo: false, eq: []};
-            clips.push(clip);
-            select(clips.length - 1);
-            checkpoint();
-            loadWaveforms();
+        add.addEventListener("click", () => addLibraryClips([row]));
+        const choose = document.createElement("input");
+        choose.type = "checkbox";
+        choose.dataset.easy = "";
+        choose.setAttribute("aria-label", "Select " + name);
+        choose.checked = alignedStems.has(row.id);
+        choose.addEventListener("change", () => {
+            if (choose.checked) alignedStems.set(row.id, row);
+            else alignedStems.delete(row.id);
+            buttons();
         });
-        item.append(label, previewButton, add);
+        item.append(label, previewButton, add, choose);
         return item;
     }));
     $("counter").value = data.total ? (offset + 1) + "–" + (offset + data.results.length) + " of " + data.total : "0 assets";
@@ -96,16 +286,19 @@ async function library() {
 function refresh() { library().catch(error => status(error.message)); }
 $("search").addEventListener("input", () => { offset = 0; clearTimeout(queryTimer); queryTimer = setTimeout(refresh, 160); });
 $("library").addEventListener("change", () => { offset = 0; refresh(); });
+$("ucs-category").addEventListener("change", () => { offset = 0; refresh(); });
 $("previous").addEventListener("click", () => { offset = Math.max(0, offset - 100); refresh(); });
 $("next").addEventListener("click", () => { offset += 100; refresh(); });
 
 async function sync(route, data) {
     if (busy) return;
     pause();
+    clearStemReview();
     setBusy(true);
     try {
         const report = await api(route, data);
         invalidateMedia();
+        clearAlignedStems();
         status(report.assets + " assets · " + report.added + " added · " + report.changed + " changed · " + report.removed + " removed");
         offset = 0;
         await library();
@@ -121,7 +314,7 @@ const secondsFields = {at: "at_sample", in: "in_sample", out: "out_sample", fade
 const numberFields = {gain: "gain_db", pan: "pan"};
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const fmt = sample => Number((sample / rate).toFixed(9));
-const mediaKey = clip => clip.source.file ?? clip.source.id;
+const mediaKey = clip => clip.source.file ?? clip.source.url;
 const limit = () => rate * 1800;
 const sourceSamples = clip => clip.source.samples ?? cache.get(mediaKey(clip))?.buffer?.length ?? null;
 const nominalEnd = clip => clip.out_sample ?? sourceSamples(clip) ??
@@ -130,7 +323,7 @@ const nominalLength = clip => nominalEnd(clip) - clip.in_sample;
 const leftEdge = clip => clip.window?.start_sample ?? 0;
 const rightEdge = clip => clip.window?.end_sample ?? nominalLength(clip);
 const clipEnd = clip => clip.at_sample + Math.max(0, rightEdge(clip) - leftEdge(clip));
-const length = () => Math.max(0, ...clips.map(clipEnd));
+const length = (tracks = clips) => Math.max(minimumSamples, ...tracks.map(clipEnd));
 const audible = clip => !clip.mute && (clip.solo || !clips.some(row => row.solo));
 const visibleSpan = () => Math.max(1, Math.ceil(length() / 2 ** Number($("zoom").value)));
 
@@ -139,7 +332,7 @@ function serialize(clip) {
     return source.file ? {...settings, file: source.file} : {...settings, id: source.id};
 }
 
-function signature() { return JSON.stringify({clips: clips.map(serialize), master, loop, rate}); }
+function signature() { return JSON.stringify({clips: clips.map(serialize), master, loop, rate, minimumSamples}); }
 function snapshot() { return {signature: signature(), clips: structuredClone(clips), loop: structuredClone(loop), selected}; }
 
 function checkpoint() {
@@ -181,8 +374,12 @@ function showRange() {
     $("use-loop").checked = Boolean(loop);
 }
 
-function resetProject(spec, sources, name) {
+function resetProject(spec, sources, name, digest = null, effectSettings = "") {
     pause();
+    document.title = name ? name + " · Orchestral Audio Studio" : "GAW Orchestral Audio Studio";
+    openedSession = name;
+    openedDigest = digest;
+    clearStemReview();
     invalidateMedia();
     if (context && rate !== spec.sample_rate) {
         context.close().catch(() => {});
@@ -191,6 +388,7 @@ function resetProject(spec, sources, name) {
         analyser = null;
     }
     rate = spec.sample_rate;
+    minimumSamples = spec.minimum_samples ?? 0;
     clips = spec.tracks.map(({file, ...settings}, i) => ({...settings, source: {...sources[i],
         file, url: "media/" + encodeURIComponent(name) + "/" + i}}));
     master = spec.master;
@@ -200,25 +398,528 @@ function resetProject(spec, sources, name) {
     $("take-rate").value = (rate / 1000) + " kHz";
     $("session").value = project();
     $("bounce-link").hidden = true;
+    $("comparison-link").hidden = true;
+    $("jsfx-settings").hidden = !effectSettings;
+    if (effectSettings) $("jsfx-settings").href = effectSettings;
     showRange();
     select(clips.length ? 0 : -1);
     past = [snapshot()];
     future = [];
-    savedSignature = signature();
+    openedSignature = savedSignature = signature();
+    resetAttackReview();
+    $("mix-review").hidden = !openedSession;
+    $("mix-findings").hidden = true;
+    $("dawproject-download").hidden = true;
+    $("dawproject-status").textContent = "";
     buttons();
     loadWaveforms();
 }
 
 async function revisions(selectedName = $("revisions").value) {
-    const {sessions} = await api("revisions");
+    const {sessions, dawproject_exports: exports, jsfx, reaper, aaf} = await api("revisions");
     $("revisions").replaceChildren(new Option("Saved sessions", ""), ...sessions.map(name => new Option(name, name)));
     $("revisions").value = sessions.includes(selectedName) ? selectedName : "";
+    if (exports) {
+        $("dawproject-exports").replaceChildren(...exports.map(path => new Option(path, path)));
+        $("dawproject-reference-field").hidden = false;
+    }
+    $("jsfx").hidden = jsfx !== true;
+    reaperReady = reaper === true;
+    $("reaper-setup").hidden = reaperReady;
+    aafReady = aaf === true;
+    $("aaf-setup").hidden = aafReady;
     buttons();
 }
 
 function mayReplace() {
     return signature() === savedSignature || window.confirm("Leave the unsaved arrangement?");
 }
+
+function clearStemReview() {
+    stemReview = null;
+    $("stem-review").hidden = true;
+}
+
+function clearAttackReview() {
+    attackReview = null;
+    $("attack-result").textContent = "";
+    $("attack-readings").replaceChildren();
+    $("attack-readings").hidden = true;
+    $("attack-apply").hidden = true;
+}
+
+function attackLinks() {
+    const reference = Number($("attack-reference").value);
+    const links = clips.flatMap((clip, index) => {
+        if (index === reference) return [];
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.value = index;
+        label.append(checkbox, clip.name);
+        return [label];
+    });
+    $("attack-linked").replaceChildren(...(links.length ? ["Link mics", ...links] : []));
+}
+
+function resetAttackReview() {
+    clearAttackReview();
+    $("attack-review").hidden = !openedSession;
+    $("attack-reference").replaceChildren(...clips.map((clip, index) => new Option(clip.name, index)));
+    $("attack-targets").value = "";
+    attackLinks();
+}
+
+function attackAnchors() {
+    return $("attack-targets").value.trim().split(/[\s,]+/).filter(Boolean).map(Number);
+}
+
+$("attack-reference").addEventListener("change", () => { attackLinks(); clearAttackReview(); });
+$("attack-review").addEventListener("input", clearAttackReview);
+$("attack-mark").addEventListener("click", () => {
+    $("attack-targets").value = [...new Set([...attackAnchors(), playhead])].join(", ");
+    clearAttackReview();
+});
+
+$("attack-scan").addEventListener("click", async () => {
+    if ($("attack-scan").disabled) return;
+    const targets = {schema_version: 1, reference_track: Number($("attack-reference").value),
+        linked_tracks: [...$("attack-linked").querySelectorAll("input:checked")].map(input => Number(input.value)),
+        anchors: attackAnchors(), radius_ms: $("attack-radius").valueAsNumber,
+        tolerance_ms: $("attack-tolerance").valueAsNumber};
+    clearAttackReview();
+    setBusy(true);
+    $("attack-result").textContent = "Measuring attacks…";
+    try {
+        const report = await api("review-attacks", {name: openedSession, targets});
+        if (report.session_sha256 !== openedDigest) throw new Error("Reopen the saved session and review its attacks again.");
+        attackReview = report;
+        const messages = {
+            aligned: "The measured attacks are inside the tolerance.",
+            variable: "The attacks need different timing corrections.",
+            unresolved: "Adjust the search radius or choose a clearer reference clip.",
+            blocked: report.blocker?.detail,
+            proposed: report.proposal && `Move ${report.tracks.length} ${report.tracks.length === 1 ? "clip" : "linked clips"} ${Math.abs(report.displacement_samples)} samples ${report.displacement_samples < 0 ? "earlier" : "later"}.`,
+        };
+        $("attack-result").textContent = messages[report.status];
+        for (const row of report.observations) {
+            const item = document.createElement("li");
+            const jump = document.createElement("button");
+            jump.textContent = `Jump to ${row.observed_sample ?? row.target_sample}`;
+            jump.addEventListener("click", () => setPosition(row.observed_sample ?? row.target_sample));
+            const reading = row.status === "measured"
+                ? `Target ${row.target_sample}, detected ${row.observed_sample} (${(1000 * row.drift_samples / rate).toFixed(2)} ms)`
+                : `Target ${row.target_sample}, ${row.status === "ambiguous" ? "multiple possible attacks" : "attack undetected"}`;
+            item.append(reading, " ", jump);
+            $("attack-readings").append(item);
+        }
+        $("attack-readings").hidden = false;
+        $("attack-apply").hidden = !report.proposal;
+    } catch (error) {
+        $("attack-result").textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+$("attack-apply").addEventListener("click", async () => {
+    if ($("attack-apply").disabled) return;
+    const proposal = attackReview.proposal;
+    setBusy(true);
+    try {
+        const edited = await api("apply-attack-edit", {name: openedSession, proposal});
+        pause();
+        clips = edited.tracks.map(({file, ...track}, index) => ({...track, source: clips[index].source}));
+        checkpoint();
+        select(selected);
+        clearAttackReview();
+        $("attack-result").textContent = "Timing edit applied. Save a new session to keep it.";
+    } catch (error) {
+        $("attack-result").textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+function addMixPassage(reading, start, end) {
+    const item = document.createElement("li");
+    const jump = document.createElement("button");
+    jump.textContent = "Jump";
+    jump.setAttribute("aria-label", "Jump to " + fmt(start) + " s");
+    jump.addEventListener("click", () => setPosition(start));
+    const listen = document.createElement("button");
+    listen.textContent = "Play passage";
+    listen.setAttribute("aria-label", "Play passage at " + fmt(start) + " s");
+    listen.addEventListener("click", () => play({start_sample: start, end_sample: end}));
+    item.append(reading, " ", jump, " ", listen);
+    $("mix-passages").append(item);
+}
+
+$("mix-scan-range").addEventListener("change", () => { $("mix-findings").hidden = true; });
+$("mix-scan").addEventListener("click", async () => {
+    if ($("mix-scan").disabled) return;
+    $("mix-passages").replaceChildren();
+    $("mix-passages").hidden = true;
+    $("mix-findings").hidden = false;
+    $("mix-review-status").textContent = "Measuring the premaster…";
+    setBusy(true);
+    try {
+        const bounds = $("mix-scan-range").checked ? range() : null;
+        const report = await api("mix-review", {name: openedSession, start: bounds?.start_sample, end: bounds?.end_sample});
+        if (report.session_sha256 !== openedDigest) throw new Error("Reopen the saved session before reviewing its mix.");
+        for (const row of report.hotspots) {
+            const names = row.contributors.filter(track => track.removal_db > 0).map(track => track.name);
+            const share = Math.round(row.band_share * 100);
+            addMixPassage(`Low-mid rise at ${fmt(row.start_sample)} s · ${share}% in 150–500 Hz${names.length ? " · " + names.join(", ") : ""}`,
+                row.start_sample, row.end_sample);
+        }
+        for (const row of report.loop_tails) {
+            addMixPassage(`${row.name} extends past the loop end at ${fmt(row.loop_end_sample)} s`,
+                row.start_sample, row.end_sample);
+        }
+        const count = report.hotspots.length + report.loop_tails.length;
+        $("mix-review-status").textContent = count
+            ? `${count} ${count === 1 ? "passage" : "passages"} to review in the premaster.`
+            : "No low-mid hotspots or loop tails detected.";
+        $("mix-passages").hidden = !count;
+    } catch (error) {
+        $("mix-review-status").textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+const jsfxMessage = message => { $("jsfx-status").textContent = message; };
+
+$("jsfx").addEventListener("toggle", async () => {
+    if (!$("jsfx").open) return;
+    try {
+        const result = await api("jsfx-effects");
+        $("jsfx-files").replaceChildren(...result.effects.map(path => new Option(path, path)));
+    } catch (error) { jsfxMessage(error.message); }
+});
+
+$("jsfx-file").addEventListener("input", () => {
+    jsfxDetails = null;
+    $("jsfx-sliders").replaceChildren();
+    jsfxMessage("");
+    buttons();
+});
+
+async function loadJsfx(recipe) {
+    if (busy) return;
+    const effect = recipe?.effect ?? $("jsfx-file").value.trim();
+    jsfxDetails = null;
+    $("jsfx-sliders").replaceChildren();
+    setBusy(true);
+    jsfxMessage("Loading effect controls…");
+    try {
+        if (recipe && recipe.schema_version !== 1) throw new Error("Choose version 1 effect settings.");
+        const details = await api("jsfx-inspect", {effect});
+        if (recipe?.effect_sha256 && recipe.effect_sha256 !== details.effect_sha256) {
+            throw new Error("The effect changed since these settings were saved.");
+        }
+        $("jsfx-file").value = details.effect;
+        const sliders = details.sliders.filter(slider => Number.isFinite(slider.minimum) && Number.isFinite(slider.maximum));
+        if (recipe?.sliders && (typeof recipe.sliders !== "object" || Array.isArray(recipe.sliders) ||
+            Object.entries(recipe.sliders).some(([key, value]) =>
+                !sliders.some(slider => String(slider.index) === key) || !Number.isFinite(value)))) {
+            throw new Error("The settings contain an unknown slider or an invalid value.");
+        }
+        $("jsfx-sliders").replaceChildren(...sliders.map(slider => {
+            const label = document.createElement("label");
+            const input = document.createElement(slider.choices?.length ? "select" : "input");
+            label.textContent = slider.name || "Slider " + slider.index;
+            if (slider.choices?.length) {
+                input.replaceChildren(...slider.choices.map((item, i) => new Option(item, slider.minimum + i)));
+            } else {
+                input.type = "number";
+                input.min = slider.minimum;
+                input.max = slider.maximum;
+                input.step = "any";
+            }
+            input.dataset.slider = slider.index;
+            input.value = recipe?.sliders?.[slider.index] ?? slider.default;
+            input.dataset.initial = String(slider.default);
+            label.append(input);
+            return label;
+        }));
+        if (recipe) {
+            $("jsfx-mix").value = (recipe.mix ?? 1) * 100;
+            $("jsfx-tempo").value = recipe.tempo_bpm ?? 120;
+            $("jsfx-tail").value = recipe.tail_samples ?? 0;
+        }
+        jsfxDetails = details;
+        jsfxMessage(details.name);
+    } catch (error) { jsfxMessage(error.message); }
+    finally { setBusy(false); }
+}
+
+$("jsfx-inspect").addEventListener("click", () => loadJsfx());
+$("jsfx-recipe").addEventListener("change", async event => {
+    const input = event.target, file = input.files[0];
+    input.value = "";
+    if (!file || busy) return;
+    try {
+        if (file.size > 128 * 1024) throw new Error("Choose effect settings up to 128 KiB.");
+        const recipe = JSON.parse(await file.text());
+        if (typeof recipe?.effect !== "string") throw new Error("The settings need a JSFX effect path.");
+        await loadJsfx(recipe);
+    } catch (error) { jsfxMessage(error.message); }
+});
+
+$("jsfx-apply").addEventListener("click", async () => {
+    if ($("jsfx-apply").disabled) return;
+    const base = openedSession, name = $("session").value, track = selected;
+    const currentDigest = openedDigest;
+    const link = $("jsfx-settings");
+    pause();
+    setBusy(true);
+    link.hidden = true;
+    jsfxMessage("Rendering the selected stem…");
+    try {
+        const controls = Array.from($("jsfx-sliders").querySelectorAll("[data-slider]"));
+        const fields = [...controls, $("jsfx-mix"), $("jsfx-tempo"), $("jsfx-tail")];
+        if (fields.some(input => !input.value || !input.validity.valid)) {
+            throw new Error("Check the effect controls and render settings.");
+        }
+        const recipe = {
+            schema_version: 1, effect: jsfxDetails.effect, effect_sha256: jsfxDetails.effect_sha256,
+            sliders: Object.fromEntries(controls.filter(input => input.value !== input.dataset.initial)
+                .map(input => [input.dataset.slider, Number(input.value)])),
+            mix: $("jsfx-mix").valueAsNumber / 100,
+            tempo_bpm: $("jsfx-tempo").valueAsNumber, tail_samples: $("jsfx-tail").valueAsNumber
+        };
+        const result = await api("jsfx-apply", {base, name, track, recipe, session_sha256: currentDigest});
+        const session = await api("open?" + new URLSearchParams({name}));
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        select(track);
+        await revisions(base);
+        jsfxMessage("Opened " + name + ". Compensated " + result.latency_samples + " samples of effect delay.");
+    } catch (error) { jsfxMessage(error.message); }
+    finally { setBusy(false); }
+});
+
+$("dawproject-file").addEventListener("change", buttons);
+$("reaper-file").addEventListener("input", buttons);
+$("reaper-export").addEventListener("click", async () => {
+    if ($("reaper-export").disabled) return;
+    const link = $("reaper-download"), message = $("reaper-status");
+    link.hidden = true;
+    message.textContent = "Packing the REAPER project and its WAVs…";
+    setBusy(true);
+    try {
+        const report = await api("export-reaper", {name: openedSession});
+        link.href = report.archive;
+        link.hidden = false;
+        $("reaper-location").textContent = report.project;
+        $("reaper-file").value = report.project;
+        $("reaper-reference").value = report.reference;
+        message.textContent = ["Open the RPP in REAPER, save your edits, then import it here.", ...report.notices].join(" ");
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+$("reaper-import").addEventListener("click", async () => {
+    if ($("reaper-import").disabled || !mayReplace()) return;
+    const name = $("reaper-name").value.trim() || project();
+    const reaperProject = $("reaper-file").value.trim();
+    const reference = $("reaper-reference").value.trim();
+    const message = $("reaper-status");
+    setBusy(true);
+    message.textContent = "Reading the edited REAPER arrangement…";
+    try {
+        const result = await api("import-reaper", {name, project: reaperProject, reference: reference || null});
+        const session = await api("open?" + new URLSearchParams({name}));
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        await revisions(name);
+        $("reaper-name").value = "";
+        message.textContent = ["Opened " + name + ".", ...result.notices].join(" ");
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+$("aaf-export").addEventListener("click", async () => {
+    if ($("aaf-export").disabled) return;
+    const link = $("aaf-download"), message = $("aaf-status");
+    link.hidden = true;
+    setBusy(true);
+    message.textContent = "Printing the audible clips for AAF…";
+    try {
+        const report = await api("export-aaf", {name: openedSession});
+        link.href = report.file;
+        link.hidden = false;
+        const offset = report.gain_offset_db ? " Applied " + report.gain_offset_db.toFixed(2) + " dB to every clip." : "";
+        message.textContent = report.clips.length + " audio clips ready to edit." + offset;
+    } catch (error) {
+        message.textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+$("dawproject-import").addEventListener("click", async () => {
+    if ($("dawproject-import").disabled || !mayReplace()) return;
+    const source = $("dawproject-file").files[0];
+    const name = $("dawproject-name").value.trim() || project();
+    const params = new URLSearchParams({name});
+    const reference = $("dawproject-reference").value.trim();
+    if (reference) params.set("reference", reference);
+    setBusy(true);
+    $("dawproject-status").textContent = "Importing embedded audio…";
+    try {
+        const response = await fetch("import-dawproject?" + params, {
+            method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: source,
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || response.statusText);
+        const session = await api("open?name=" + encodeURIComponent(name));
+        resetProject(session.session, session.sources, name, session.session_sha256, session.effect_settings);
+        await revisions(name);
+        $("dawproject-file").value = "";
+        $("dawproject-name").value = "";
+        $("dawproject-reference").value = "";
+        $("dawproject-status").textContent = ["Opened " + name + ".", ...result.notices].join(" ");
+    } catch (error) {
+        $("dawproject-status").textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+$("dawproject-export").addEventListener("click", async () => {
+    if ($("dawproject-export").disabled) return;
+    const link = $("dawproject-download");
+    link.hidden = true;
+    $("dawproject-status").textContent = "Packing the arrangement and WAVs…";
+    setBusy(true);
+    try {
+        const report = await api("export-dawproject", {name: openedSession});
+        link.href = report.file;
+        link.hidden = false;
+        $("dawproject-exports").prepend(new Option(report.file, report.file));
+        const printed = report.printed_clips;
+        $("dawproject-status").textContent = printed.length
+            ? "DAWproject ready. Printed clip processing for " + printed.join(", ") + "."
+            : "DAWproject ready to download.";
+        if (report.unverified_library_sources) {
+            $("dawproject-status").textContent += " Check the import records for " + report.unverified_library_sources +
+                (report.unverified_library_sources === 1 ? " unverified library source." : " unverified library sources.");
+        }
+    } catch (error) {
+        $("dawproject-status").textContent = error.message;
+    } finally {
+        setBusy(false);
+    }
+});
+
+function chosenStems() {
+    const chosen = new Set([...$("stem-updates").querySelectorAll("input:checked")].map(input => input.value));
+    return stemReview?.sources.filter(item => chosen.has(item.approval)) ?? [];
+}
+
+function showStemReview(review) {
+    stemReview = review;
+    $("stem-updates").replaceChildren(...review.sources.map(item => {
+        const row = document.createElement("div");
+        row.className = "stem-update";
+        const name = document.createElement(item.approval ? "label" : "strong");
+        if (item.approval) {
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.value = item.approval;
+            input.addEventListener("change", buttons);
+            name.append(input);
+        }
+        name.append(item.names.join(", "));
+        const detail = document.createElement("small");
+        const source = item.candidate ? item.candidate.path + " · " : "";
+        const frames = item.candidate_frames === undefined ? "" :
+            item.approved_frames.toLocaleString() + " → " + item.candidate_frames.toLocaleString() + " source samples · ";
+        detail.textContent = source + frames + item.detail;
+        row.append(name, detail);
+        return row;
+    }));
+    $("stem-review").hidden = false;
+}
+
+$("check-stems").addEventListener("click", async () => {
+    if (busy) return;
+    pause();
+    setBusy(true);
+    try {
+        const review = await api("review-stems", {name: openedSession});
+        if (review.base_session_sha256 !== openedDigest) throw new Error("Reopen the saved session before reviewing its exports.");
+        showStemReview(review);
+        status("Reviewed " + openedSession + ". Select the updates you want to audition.");
+    } catch (error) { clearStemReview(); status(error.message); }
+    finally { setBusy(false); }
+});
+
+function auditionStems(useUpdates) {
+    pause();
+    const snapshot = clips.slice();
+    if (useUpdates) {
+        for (const item of chosenStems()) {
+            const {id, sha256, size} = item.candidate;
+            const source = {id, url: "audio/" + id + "?sha256=" + sha256, bytes: size,
+                seconds: item.candidate_frames / rate, samples: item.candidate_frames};
+            item.tracks.forEach((index, i) => {
+                snapshot[index] = {...snapshot[index], source, out_sample: item.source_ends[i]};
+            });
+        }
+    }
+    const selection = loop ?? {start_sample: 0, end_sample: length()};
+    play(selection, snapshot, useUpdates ? "Playing mix with selected updates" : "Playing saved mix");
+}
+$("audition-approved").addEventListener("click", () => auditionStems(false));
+$("audition-updated").addEventListener("click", () => auditionStems(true));
+
+async function renderComparison(route, selection) {
+    if (busy) return;
+    pause();
+    setBusy(true);
+    const link = $("comparison-link");
+    link.hidden = true;
+    try {
+        const span = $("compare-range").checked ? range() : null;
+        const samples = span ? {start: span.start_sample, end: span.end_sample} : {};
+        status("Rendering both versions for comparison…");
+        const result = await api(route, {base: openedSession, ...selection, ...samples});
+        link.href = result.comparison;
+        link.hidden = false;
+        link.focus();
+        status(result.matched ? "Level-matched comparison ready." : "Comparison ready at rendered levels.");
+    } catch (error) { status(error.message); }
+    finally { setBusy(false); }
+}
+
+$("compare-saved").addEventListener("click", () => renderComparison("compare-sessions", {candidate: $("revisions").value}));
+$("compare-stems").addEventListener("click", () => renderComparison("compare-stems", {
+    approvals: chosenStems().map(item => item.approval)
+}));
+
+$("apply-stems").addEventListener("click", async () => {
+    const name = $("session").value;
+    const approvals = chosenStems().map(item => item.approval);
+    if (busy || !approvals.length) return;
+    pause();
+    setBusy(true);
+    try {
+        const result = await api("revise-stems", {base: openedSession, approvals, name});
+        status("Saved " + result.session + ". Open it from Saved sessions to continue editing.");
+        $("session").value = project();
+        clearStemReview();
+        await revisions(name);
+    } catch (error) { status(error.message); }
+    finally { setBusy(false); }
+});
 
 $("revisions").addEventListener("change", buttons);
 $("open").addEventListener("click", async () => {
@@ -227,7 +928,7 @@ $("open").addEventListener("click", async () => {
     setBusy(true);
     try {
         const data = await api("open?" + new URLSearchParams({name}));
-        resetProject(data.session, data.sources, name);
+        resetProject(data.session, data.sources, name, data.session_sha256, data.effect_settings);
         status("Opened " + name + ".");
     } catch (error) { status(error.message); }
     finally { setBusy(false); }
@@ -341,6 +1042,8 @@ function select(index) {
         $("clip-name").value = clip.name;
         for (const [input, field] of Object.entries(secondsFields)) $("clip-" + input).value = clip[field] === null ? "" : fmt(clip[field]);
         for (const [input, field] of Object.entries(numberFields)) $("clip-" + input).value = clip[field];
+        $("easy-volume").value = clip.gain_db;
+        $("easy-volume-reading").value = clip.gain_db.toFixed(1) + " dB";
         $("clip-left").value = leftEdge(clip);
         $("clip-right").value = clip.window?.end_sample ?? "";
         for (const key of ["mute", "solo"]) $("clip-" + key).checked = clip[key];
@@ -351,7 +1054,43 @@ function select(index) {
 function buttons() {
     for (const id of ["sync", "add-library", "new"]) $(id).disabled = busy;
     for (const id of ["save", "bounce"]) $(id).disabled = busy || !clips.length;
+    const stemCount = alignedStems.size;
+    const slots = maximumClips - clips.length;
+    $("add-aligned").disabled = busy || !stemCount || stemCount > slots;
+    $("clear-stems").disabled = busy || !stemCount;
+    $("recorded-starts").disabled = busy;
+    $("aligned-count").value = stemCount > slots ? stemCount + " selected · " + slots + " slots available" : stemCount + " selected";
     $("open").disabled = busy || !$("revisions").value;
+    const matchesSavedSession = Boolean(openedSession) && signature() === openedSignature;
+    const canReview = !busy && matchesSavedSession;
+    const canApply = canReview && chosenStems().length > 0;
+    $("check-stems").disabled = !canReview;
+    for (const id of ["attack-reference", "attack-targets", "attack-mark", "attack-radius", "attack-tolerance"]) {
+        $(id).disabled = !canReview;
+    }
+    for (const input of $("attack-linked").querySelectorAll("input")) input.disabled = !canReview;
+    $("attack-scan").disabled = !canReview;
+    $("attack-apply").disabled = !canReview || !attackReview?.proposal;
+    $("mix-scan").disabled = !canReview;
+    $("mix-scan-range").disabled = !canReview;
+    if (!matchesSavedSession) $("mix-findings").hidden = true;
+    for (const id of ["jsfx-file", "jsfx-recipe", "jsfx-mix", "jsfx-tempo", "jsfx-tail"]) $(id).disabled = busy;
+    $("jsfx-inspect").disabled = busy || !$("jsfx-file").value.trim();
+    $("jsfx-apply").disabled = !canReview || !jsfxDetails || selected < 0;
+    $("jsfx-target").value = clips[selected] ? "Selected stem · " + clips[selected].name : "";
+    $("dawproject-export").disabled = !canReview;
+    $("dawproject-import").disabled = busy || !$("dawproject-file").files.length;
+    $("dawproject-file").disabled = busy;
+    $("dawproject-name").disabled = busy;
+    $("dawproject-reference").disabled = busy;
+    $("reaper-export").disabled = !canReview || !reaperReady;
+    $("reaper-import").disabled = busy || !reaperReady || !$("reaper-file").value.trim();
+    for (const id of ["reaper-file", "reaper-name", "reaper-reference"]) $(id).disabled = busy || !reaperReady;
+    $("aaf-export").disabled = !canReview || !aafReady;
+    $("compare-saved").disabled = busy || !openedSession || !$("revisions").value || $("revisions").value === openedSession;
+    for (const id of ["audition-approved", "audition-updated", "compare-stems", "apply-stems"]) {
+        $(id).disabled = !canApply;
+    }
     $("undo").disabled = busy || past.length < 2;
     $("redo").disabled = busy || !future.length;
     $("duplicate").disabled = clips.length >= maximumClips;
@@ -446,11 +1185,21 @@ for (const [inputId, field] of Object.entries({...secondsFields, ...numberFields
         if (isTime) pause();
         clips[selected][field] = input.value === "" ? null :
             isTime ? Math.round(input.valueAsNumber * rate) : input.valueAsNumber;
+        if (inputId === "gain") {
+            $("easy-volume").value = input.value;
+            $("easy-volume-reading").value = input.valueAsNumber.toFixed(1) + " dB";
+        }
         updateGains();
         drawTracks();
     });
     $("clip-" + inputId).addEventListener("change", checkpoint);
 }
+$("easy-volume").addEventListener("input", event => {
+    const gain = $("clip-gain");
+    gain.value = event.target.value;
+    gain.dispatchEvent(new Event("input"));
+});
+$("easy-volume").addEventListener("change", checkpoint);
 $("clip-name").addEventListener("change", checkpoint);
 for (const side of ["left", "right"]) $("clip-" + side).addEventListener("change", event => {
     const input = event.target;
@@ -484,8 +1233,8 @@ $("duplicate").addEventListener("click", () => {
     checkpoint();
 });
 
-function validation() {
-    for (const clip of clips) {
+function validation(tracks = clips) {
+    for (const clip of tracks) {
         const left = leftEdge(clip), right = rightEdge(clip), span = nominalLength(clip);
         if (span <= 0 || (sourceSamples(clip) !== null && nominalEnd(clip) > sourceSamples(clip)) ||
             left < 0 || right <= left || right > span ||
@@ -493,8 +1242,8 @@ function validation() {
             throw new Error("Check the source, edit window, fades, and placement for " + clip.name + ".");
         }
     }
-    if (!clips.some(audible)) throw new Error("Unmute or solo an audible clip.");
-    if (loop && loop.end_sample > length()) throw new Error("The game loop ends after the arrangement.");
+    if (!tracks.some(audible)) throw new Error("Unmute or solo an audible clip.");
+    if (loop && loop.end_sample > length(tracks)) throw new Error("The game loop ends after the arrangement.");
 }
 
 function clock() {
@@ -514,7 +1263,7 @@ function pause() {
     requestCount++;
     if (startClock !== null) {
         playhead = clamp(Math.round((context.currentTime - startClock) * rate), 0, stopFrame);
-        if ($("status").textContent === "Live arrangement playback") status("Playback paused.");
+        if ($("status").textContent === playbackMessage) status("Playback paused.");
     }
     startClock = null;
     for (const {source, nodes} of graph) {
@@ -742,26 +1491,27 @@ function schedule(clip, at, finish, scheduled) {
     graph.push({clip, source, level, pan, nodes: [...nodes, ...pan.nodes]});
 }
 
-async function play(selection = null) {
+async function play(selection = null, tracks = clips.slice(), message = "Live arrangement playback") {
     if (startClock !== null) { pause(); return; }
     const request = ++requestCount;
     preview.pause();
     $("play").disabled = true;
     try {
         await audioContext().resume();
-        for (const clip of clips.slice()) {
+        for (const clip of tracks) {
             await decode(clip);
             if (request !== requestCount) return;
         }
-        validation();
-        playhead = selection?.start_sample ?? (playhead >= length() ? 0 : playhead);
-        stopFrame = selection?.end_sample ?? length();
+        validation(tracks);
+        playhead = selection?.start_sample ?? (playhead >= length(tracks) ? 0 : playhead);
+        stopFrame = selection?.end_sample ?? length(tracks);
         const scheduled = context.currentTime + .035;
-        for (const clip of clips) schedule(clip, playhead, stopFrame, scheduled);
+        for (const clip of tracks) schedule(clip, playhead, stopFrame, scheduled);
         startClock = scheduled - playhead / rate;
         drawTracks();
         $("play").textContent = "Pause mix";
-        status("Live arrangement playback");
+        playbackMessage = message;
+        status(message);
         animation = requestAnimationFrame(follow);
     } catch (error) {
         if (request === requestCount) { pause(); status(error.message); }
@@ -784,10 +1534,11 @@ async function save(bounce) {
     try {
         validation();
         const layout = {sample_rate: rate, master, loop, clips: clips.map(serialize)};
+        if (minimumSamples) layout.minimum_samples = minimumSamples;
         const name = $("session").value;
         const before = signature();
         status(bounce ? "Bouncing through Music Workshop…" : "Saving the session revision…");
-        const result = await api("arrange", {name, layout, bounce});
+        const result = await api("arrange", {name, layout, bounce, export_stems: $("export-stems").checked});
         savedSignature = before;
         status(result.render_error ? "Saved " + result.session + ". Bounce failed: " + result.render_error :
             "Saved " + result.session + ".");
@@ -800,11 +1551,11 @@ async function save(bounce) {
 $("save").addEventListener("click", () => save(false));
 $("bounce").addEventListener("click", () => save(true));
 window.addEventListener("keydown", event => {
-    if (event.repeat || event.altKey || event.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (ucsEditor.open || event.repeat || event.altKey || event.target.closest("input, textarea, select, [contenteditable]")) return;
     const key = event.key.toLowerCase(), modified = event.ctrlKey || event.metaKey;
     let id;
     if (modified && key === "z") id = event.shiftKey ? "redo" : "undo";
-    if (!modified && key === "s") id = "split";
+    if (!modified && key === "s" && document.body.dataset.mode === "advanced") id = "split";
     if (!modified && key === " " && !event.target.closest("button, a, summary")) id = "play";
     if (id && !$(id).disabled) {
         event.preventDefault();
@@ -813,6 +1564,9 @@ window.addEventListener("keydown", event => {
 });
 savedSignature = signature();
 past = [snapshot()];
-revisions().catch(error => status(error.message));
+const requestedSession = new URLSearchParams(location.search).get("session") ?? "";
+revisions(requestedSession).then(() => {
+    if (requestedSession && $("revisions").value === requestedSession) $("open").click();
+}).catch(error => status(error.message));
 refresh();
 drawTracks();

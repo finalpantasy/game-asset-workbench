@@ -1,10 +1,12 @@
 """Edit and mix local stems, then bounce and meter a stereo master."""
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path, PureWindowsPath
 import re
+import shutil
 import struct
 from subprocess import TimeoutExpired
 import sys
@@ -14,11 +16,14 @@ import wave
 from audio_review import AUDIO_FORMATS, audio_file, run, seam, write_preview
 
 
-MAX_TRACKS = 16
+MAX_TRACKS = 64
 MAX_SECONDS = 1800
 MAX_PCM_BYTES = 4 * 1024**3
 SAMPLE_RATES = (44100, 48000, 96000)
 PEAK_MARGIN_DB = 0.02
+LISTENING_MATCH_TOLERANCE_DB = 0.15
+# The meter reports six decimal places. One 24-bit PCM step is 2**-23 full scale.
+STEM_TOLERANCE_DBFS = round(-20 * math.log10(2 ** 23), 6)
 ROOT = Path(__file__).resolve().parent
 
 
@@ -83,7 +88,7 @@ def eq_settings(rows, rate, label):
 
 
 def normalize_session(spec, root):
-    fields(spec, ("schema_version", "sample_rate", "tracks", "master", "loop"), "Session")
+    fields(spec, ("schema_version", "sample_rate", "tracks", "master", "loop", "minimum_samples"), "Session")
     if type(spec.get("schema_version")) is not int or spec["schema_version"] != 1:
         raise ValueError("Session needs schema_version 1")
     rate = spec.get("sample_rate", 48000)
@@ -148,7 +153,10 @@ def normalize_session(spec, root):
         loop = {key: sample(loop.get(key), limit, f"Loop {key}") for key in ("start_sample", "end_sample")}
         if loop["end_sample"] - loop["start_sample"] < 2:
             raise ValueError("Loop requires at least two sample frames with an exclusive end")
-    return {"schema_version": 1, "sample_rate": rate, "tracks": tracks, "master": master, "loop": loop}, sources
+    session = {"schema_version": 1, "sample_rate": rate, "tracks": tracks, "master": master, "loop": loop}
+    if "minimum_samples" in spec:
+        session["minimum_samples"] = sample(spec["minimum_samples"], limit, "Minimum session length")
+    return session, sources
 
 
 def ffmpeg(args, options, cwd):
@@ -157,6 +165,31 @@ def ffmpeg(args, options, cwd):
 
 def input_audio(path):
     return ["-protocol_whitelist", "file,pipe", "-format_whitelist", AUDIO_FORMATS, "-threads", 2, "-i", path]
+
+
+def mix_inputs(sources, workspace, prefix):
+    if len(sources) <= 16:
+        return [option for source in sources for option in input_audio(source)]
+    # Keep long source paths and filtergraphs out of large Windows command lines.
+    inputs, aliases, copied = [], {}, 0
+    for source in sources:
+        if source.is_relative_to(workspace):
+            name = source.relative_to(workspace)
+        else:
+            if source not in aliases:
+                name = Path(f"{prefix}-{len(aliases):02d}.wav")
+                target = workspace / name
+                try:
+                    target.hardlink_to(source)
+                except OSError:
+                    copied += source.stat().st_size
+                    if copied > MAX_PCM_BYTES:
+                        raise ValueError("The copied mix inputs exceed the 4 GiB workspace budget")
+                    shutil.copyfile(source, target)
+                aliases[source] = name
+            name = aliases[source]
+        inputs.extend(input_audio(name))
+    return inputs
 
 
 def measure_audio(args, source, workspace):
@@ -175,7 +208,7 @@ def measure_audio(args, source, workspace):
             "loudness_range_lu": reading("input_lra")}
 
 
-def wav_layout(path):
+def wav_details(path):
     with path.open("rb") as stream:
         header = stream.read(12)
         if header[:4] != b"RIFF" or header[8:] != b"WAVE":
@@ -189,17 +222,42 @@ def wav_layout(path):
                 if len(fmt) < 16:
                     return None
                 tag, channels, rate, _, align, bits = struct.unpack_from("<HHIIHH", fmt)
+                valid_bits = bits
+                mask = {1: 4, 2: 3}.get(channels, 0)
                 if tag == 0xfffe and len(fmt) == 40:
                     tag = int.from_bytes(fmt[24:28], "little")
+                    valid_bits, mask = struct.unpack_from("<HI", fmt, 18)
                 if (tag == 1 and bits in (8, 16, 24, 32) or tag == 3 and bits in (32, 64)) and align == channels * (bits // 8) and align > 0:
-                    layout = (rate, channels, align)
+                    layout = (rate, channels, align, struct.pack("<HHIHHI", tag, channels, rate, bits, valid_bits, mask))
             if kind == b"data" and layout:
-                rate, channels, align = layout
+                rate, channels, align, fmt_key = layout
                 if length % align == 0 and start + length <= path.stat().st_size:
-                    return rate, channels, length // align
+                    return (rate, channels, length // align), start, length, fmt_key
                 return None
             stream.seek(start + length + length % 2)
     return None
+
+
+def wav_layout(path):
+    details = wav_details(path)
+    return details[0] if details else None
+
+
+def wav_pcm_digest(path):
+    details = wav_details(path)
+    if details is None:
+        return None
+    _, offset, remaining, fmt_key = details
+    digest = hashlib.sha256(fmt_key)
+    with path.open("rb") as stream:
+        stream.seek(offset)
+        while remaining:
+            chunk = stream.read(min(remaining, 1024**2))
+            if not chunk:
+                raise ValueError("The WAV changed while its audio was being read")
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.hexdigest()
 
 
 def stage_stem(args, source, rate, path):
@@ -255,7 +313,7 @@ def clip_span(track, frames, rate):
     return end, left, right
 
 
-def track_filters(track, channels, end, left, right):
+def clip_filters(track, end, left, right):
     start = track["in_sample"]
     chain = ["aformat=sample_fmts=fltp", f"atrim=start_sample={start}:end_sample={end}",
              "asetpts=PTS-STARTPTS", *eq_filters(track["eq"])]
@@ -266,11 +324,15 @@ def track_filters(track, channels, end, left, right):
         chain.append(f"afade=t=out:ss={end - start - fade}:ns={fade}")
     if left or right != end - start:
         chain.extend([f"atrim=start_sample={left}:end_sample={right}", "asetpts=PTS-STARTPTS"])
-    chain.extend([pan_filter(channels, track["pan"]), f"volume={track['gain_db']}dB:precision=double"])
-    return ",".join(chain)
+    return chain
 
 
-def mix_stems(args, session, sources, workspace, destination):
+def track_filters(track, channels, end, left, right):
+    return ",".join([*clip_filters(track, end, left, right), pan_filter(channels, track["pan"]),
+                     f"volume={track['gain_db']}dB:precision=double"])
+
+
+def mix_stems(args, session, sources, workspace, destination, stem_dir=None, *, align_stems=True):
     rate = session["sample_rate"]
     staged, inputs, filters, tracks, mix_labels = {}, [], [], [], []
     any_solo = any(t["solo"] for t in session["tracks"])
@@ -292,7 +354,7 @@ def mix_stems(args, session, sources, workspace, destination):
                        "clip_samples": count, "at_sample": track["at_sample"], "end_sample": at_end, "audible": audible})
         if audible:
             index = len(mix_labels)
-            inputs.extend(input_audio(decoded))
+            inputs.append(decoded)
             filters.append(f"[{index}:a]{track_filters(track, channels, end, left, right)}[t{index}]")
             label = f"[t{index}]"
             if delay := track["at_sample"]:
@@ -303,12 +365,41 @@ def mix_stems(args, session, sources, workspace, destination):
             mix_labels.append(label)
     if not mix_labels:
         raise ValueError("No audible stems. Check mute and solo.")
-    length = max(track["end_sample"] for track in tracks)
+    length = max(session.get("minimum_samples", 0), *(track["end_sample"] for track in tracks))
+    outputs = ["-map", "[mix]", "-c:a", "pcm_f32le", destination]
+    printed = []
+    if stem_dir is not None:
+        indices = [i for i, track in enumerate(tracks) if track["audible"]]
+        printed_samples = length * len(indices) if align_stems else sum(tracks[i]["end_sample"] for i in indices)
+        if printed_samples * 8 > MAX_PCM_BYTES:
+            raise ValueError("The stem delivery exceeds the 4 GiB workspace budget")
+        stem_dir.mkdir()
+        for i, (label, track_index) in enumerate(zip(mix_labels, indices, strict=True)):
+            mix, stem = f"[mix{i}]", f"[stem{i}]"
+            print_label = f"[print{i}]" if align_stems else stem
+            filters.append(f"{label}asplit=2{mix}{print_label}")
+            if align_stems:
+                filters.append(f"{print_label}apad=whole_len={length}{stem}")
+            mix_labels[i] = mix
+            filename = f"{track_index + 1:02d}.wav"
+            outputs.extend(["-map", stem, "-c:a", "pcm_f32le", stem_dir / filename])
+            printed.append({"track": track_index, "name": tracks[track_index]["name"], "file": "stems/" + filename})
     mix = "".join(mix_labels)
     filters.append(f"{mix}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,apad=whole_len={length}[mix]")
-    ffmpeg(args, ["-v", "error", *inputs, "-filter_complex_threads", 2, "-filter_complex", ";".join(filters),
-                  "-map", "[mix]", "-c:a", "pcm_f32le", "-n", destination], workspace)
-    return tracks, length
+    graph = ";".join(filters)
+    command = ["-v", "error", "-n", *mix_inputs(inputs, workspace, "mix-input"), "-filter_complex_threads", 2]
+    if len(inputs) > 16:
+        path = workspace / "mix-graph.txt"
+        path.write_text(graph, encoding="ascii")
+        try:
+            ffmpeg(args, [*command, "-/filter_complex", path.name, *outputs], workspace)
+        except ValueError as error:
+            if "Unrecognized option '/filter_complex'" not in str(error):
+                raise
+            ffmpeg(args, [*command, "-filter_complex_script", path.name, *outputs], workspace)
+    else:
+        ffmpeg(args, [*command, "-filter_complex", graph, *outputs], workspace)
+    return tracks, length, printed
 
 
 def master_audio(args, settings, premaster, workspace, output):
@@ -346,6 +437,26 @@ def master_audio(args, settings, premaster, workspace, output):
     }
 
 
+def bounce_audio(args, session, sources, workspace, premaster, master, stem_dir=None):
+    tracks, length, printed = mix_stems(args, session, sources, workspace, premaster, stem_dir)
+    before, final = master_audio(args, session["master"], premaster, workspace, master)
+    rate = session["sample_rate"]
+    if wav_layout(master) != (rate, 2, length):
+        raise ValueError("Master sample count, rate, or channels disagree with the session")
+    loop = session["loop"]
+    if loop and loop["end_sample"] > length:
+        raise ValueError("The game loop ends after the arrangement")
+    report = {"schema_version": 1, "sample_rate": rate, "sample_frames": length, "tracks": tracks,
+              "premaster": before, "master": final, "loop": None}
+    if printed:
+        residual = workspace / "stem-residual.wav"
+        check = recombination(args, premaster, [premaster.parent / row["file"] for row in printed], workspace, residual)
+        if not check["passed"]:
+            raise ValueError("The exported stems did not reconstruct the premaster")
+        report["stem_delivery"] = {"reference": premaster.name, "stems": printed, "verification": check}
+    return report
+
+
 def render(args, root, output):
     if output.exists() or not output.parent.is_dir():
         raise ValueError("Choose a new output folder with an existing parent")
@@ -358,14 +469,10 @@ def render(args, root, output):
         ready = workspace / "ready"
         ready.mkdir()
         premaster, master = ready / "premaster.wav", ready / "master.wav"
-        tracks, length = mix_stems(args, session, sources, workspace, premaster)
-        before, final = master_audio(args, session["master"], premaster, workspace, master)
-        report = {"schema_version": 1, "sample_rate": session["sample_rate"], "sample_frames": length,
-                  "tracks": tracks, "premaster": before, "master": final, "loop": None}
-        with wave.open(str(master), "rb") as audio:
-            if (audio.getnframes(), audio.getframerate(), audio.getnchannels()) != (length, session["sample_rate"], 2):
-                raise ValueError("Master sample count, rate, or channels disagree with the session")
-            if session["loop"]:
+        stem_dir = ready / "stems" if getattr(args, "export_stems", False) else None
+        report = bounce_audio(args, session, sources, workspace, premaster, master, stem_dir)
+        if session["loop"]:
+            with wave.open(str(master), "rb") as audio:
                 report["loop"] = seam(audio, session["loop"])
                 write_preview(audio, session["loop"], ready / "loop-seam.wav")
         data = {"session": session, "report": report}
@@ -374,9 +481,192 @@ def render(args, root, output):
             json.dumps(data, allow_nan=False).replace("<", "\\u003c")), encoding="utf-8")
         (ready / "mix-session.json").write_text(json.dumps(session, indent=2) + "\n", encoding="utf-8")
         (ready / "mix-report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
-        output.mkdir()
-        for artifact in ready.iterdir():
-            artifact.rename(output / artifact.name)
+        ready.rename(output)
+
+
+def comparison_range(start, end, sessions, length, rate):
+    if start is not None or end is not None:
+        start, end = sample(start, rate * MAX_SECONDS, "Comparison start"), sample(end, rate * MAX_SECONDS, "Comparison end")
+        if not start < end <= length:
+            raise ValueError("The comparison range must fit inside the longest arrangement")
+        return {"start_sample": start, "end_sample": end, "source": "selected"}
+    loop = sessions[0]["loop"]
+    if loop is not None and loop == sessions[1]["loop"]:
+        return {**loop, "source": "shared_loop"}
+    return {"start_sample": 0, "end_sample": length, "source": "full_cue"}
+
+
+def sample_stats(args, path, workspace):
+    result = ffmpeg(args, ["-v", "info", *input_audio(path), "-map", "0:a:0",
+                           "-af", "astats=measure_perchannel=none:measure_overall=Peak_level+RMS_level+Number_of_NaNs+Number_of_Infs",
+                           "-f", "null", "-"], workspace)
+    for metric in ("NaNs", "Infs"):
+        count = re.search(r"Number of " + metric + r":\s*(\S+)", result.stderr)
+        if count and float(count[1]):
+            raise ValueError("The measured audio contains invalid samples")
+    levels = []
+    for metric in ("Peak", "RMS"):
+        match = re.search(metric + r" level dB:\s*(\S+)", result.stderr)
+        if match is None:
+            raise ValueError(f"FFmpeg returned no {metric} measurement")
+        value = float(match[1])
+        if not (math.isfinite(value) or value == -math.inf):
+            raise ValueError("The measured audio contains invalid samples")
+        levels.append(value if math.isfinite(value) else None)
+    return tuple(levels)
+
+
+def comparison_level(args, path, workspace, method):
+    if method == "integrated_lufs":
+        return measure_audio(args, path, workspace)["integrated_lufs"]
+    return sample_stats(args, path, workspace)[1]
+
+
+def recombination(args, reference, stems, workspace, residual):
+    layout = wav_layout(reference)
+    if layout is None or layout[1] not in (1, 2) or layout[2] < 1:
+        raise ValueError("Use an uncompressed mono or stereo WAV as the reference")
+    rate, channels, frames = layout
+    if not 1 <= len(stems) <= MAX_TRACKS:
+        raise ValueError(f"Supply 1–{MAX_TRACKS} aligned WAV stems")
+    if any(wav_layout(path) != layout for path in stems):
+        raise ValueError("All stems must match the reference sample rate, channel count, and length")
+    inputs = mix_inputs([reference, *stems], workspace, "null-input")
+    stem_inputs = "".join(f"[{i}:a]" for i in range(1, len(stems) + 1))
+    graph = (f"{stem_inputs}amix=inputs={len(stems)}:duration=longest:normalize=0,"
+             "volume=-1[negative];[0:a][negative]amix=inputs=2:duration=first:normalize=0[null]")
+    ffmpeg(args, ["-v", "error", "-n", *inputs, "-filter_complex_threads", 2, "-filter_complex", graph,
+                  "-map", "[null]", "-c:a", "pcm_f32le", residual], workspace)
+    if wav_layout(residual) != layout:
+        raise ValueError("The residual did not preserve the reference format")
+    peak, rms = sample_stats(args, residual, workspace)
+    return {"sample_rate": rate, "channels": channels, "sample_frames": frames, "stems": len(stems),
+            "peak_error_dbfs": peak, "rms_error_dbfs": rms, "tolerance_dbfs": STEM_TOLERANCE_DBFS,
+            "passed": peak is None or peak <= STEM_TOLERANCE_DBFS, "sample_exact": peak is None}
+
+
+def verify_stems(args, root, output):
+    if output.exists() or not output.is_relative_to(root) or not output.parent.is_dir():
+        raise ValueError("Choose a new verification folder inside the audio project")
+    reference = audio_file(args.reference)
+    if not reference.is_relative_to(root):
+        raise ValueError("The reference must be inside the audio project")
+    stems = [scoped_stem(file, root) for file in args.stem]
+    with TemporaryDirectory(prefix="gaw-stem-null-", dir=output.parent) as folder:
+        workspace = Path(folder)
+        ready = workspace / "ready"
+        ready.mkdir()
+        report = recombination(args, reference, stems, workspace, ready / "residual.wav")
+        report["reference"] = reference.relative_to(root).as_posix()
+        report["files"] = [path.relative_to(root).as_posix() for path in stems]
+        (ready / "stem-verification.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        ready.rename(output)
+    return report
+
+
+def match_comparison(args, excerpts, rate, frames, workspace):
+    methods = ("integrated_lufs", "rms") if frames * 5 >= rate * 2 else ("rms",)
+    for method in methods:
+        original = [comparison_level(args, path, workspace, method) for path in excerpts]
+        if any(value is None for value in original):
+            continue
+        target = min(original)
+        matched_paths, levels = [], []
+        for i, (path, level) in enumerate(zip(excerpts, original, strict=True)):
+            gain = target - level
+            final_path, final_level = path, level
+            if gain:
+                final_path = workspace / f"{method}-{i}.wav"
+                ffmpeg(args, ["-v", "error", *input_audio(path), "-map", "0:a:0",
+                              "-af", f"volume={gain}dB:precision=double", "-c:a", "pcm_s24le", "-n", final_path], workspace)
+                final_level = comparison_level(args, final_path, workspace, method)
+            matched_paths.append(final_path)
+            levels.append({"before_db": level, "after_db": final_level, "gain_db": gain})
+        a, b = (row["after_db"] for row in levels)
+        if a is not None and b is not None and abs(a - b) <= LISTENING_MATCH_TOLERANCE_DB:
+            return matched_paths, levels, {"method": method, "matched": True, "difference_db": abs(a - b)}
+    levels = [{"before_db": value, "after_db": value, "gain_db": 0} for value in original]
+    return excerpts, levels, {"method": "unavailable", "matched": False, "difference_db": None}
+
+
+def file_digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def compare_sessions(args, root, output, *, revision=None, masters=None):
+    if output.exists() or not output.is_relative_to(root) or not output.parent.is_dir():
+        raise ValueError("Choose a new comparison folder inside the audio project")
+    paths = (args.approved, args.candidate)
+    sessions, sources = zip(*(normalize_session(read_session(path, root), root) for path in paths))
+    rate = sessions[0]["sample_rate"]
+    if rate != sessions[1]["sample_rate"]:
+        raise ValueError("Both sessions must use the same sample rate to compare their timelines")
+    if (args.start is None) != (args.end is None):
+        raise ValueError("Specify both the comparison start and end samples")
+
+    with TemporaryDirectory(prefix="gaw-compare-", dir=output.parent) as folder:
+        workspace = Path(folder)
+        names = ("approved", "candidate")
+        bounces = []
+        if masters is None:
+            for name, session, media in zip(names, sessions, sources, strict=True):
+                work = workspace / name
+                work.mkdir()
+                master = work / "master.wav"
+                measurement = bounce_audio(args, session, media, work, work / "premaster.wav", master)
+                bounces.append((master, measurement["sample_frames"]))
+        else:
+            for _, master in zip(names, masters, strict=True):
+                master = master.resolve(strict=True)
+                if not master.is_relative_to(root):
+                    raise ValueError("Comparison masters must be inside the audio project")
+                shape = wav_layout(master)
+                if shape is None or shape[:2] != (rate, 2) or not 0 < shape[2] <= rate * MAX_SECONDS:
+                    raise ValueError("Comparison masters must match the session rate and be stereo WAVs")
+                bounces.append((master, shape[2]))
+
+        window = comparison_range(args.start, args.end, sessions, max(length for _, length in bounces), rate)
+        start, end = window["start_sample"], window["end_sample"]
+        frames = end - start
+        excerpts = []
+        for i, (master, length) in enumerate(bounces):
+            if start == 0 and end == length:
+                excerpts.append(master)
+                continue
+            excerpt = workspace / f"excerpt-{i}.wav"
+            ffmpeg(args, ["-v", "error", *input_audio(master), "-map", "0:a:0",
+                          "-af", f"apad=whole_len={end},atrim=start_sample={start}:end_sample={end}",
+                          "-c:a", "pcm_s24le", "-n", excerpt], workspace)
+            excerpts.append(excerpt)
+
+        previews, levels, match = match_comparison(args, excerpts, rate, frames, workspace)
+        ready = workspace / "ready"
+        ready.mkdir()
+        report = {"schema_version": 1, "sample_rate": rate, "sample_frames": frames, "range": window, "match": match}
+        for i, (name, preview, level) in enumerate(zip(names, previews, levels, strict=True)):
+            if wav_layout(preview) != (rate, 2, frames):
+                raise ValueError("The comparison bounce changed the audition sample count or rate")
+            filename = f"{name}.wav"
+            report[name] = {**level, "file": filename, "sha256": file_digest(preview),
+                            "cue_frames": bounces[i][1], "loop": sessions[i]["loop"]}
+            if name == "approved" or revision is None or masters is not None:
+                report[name]["session"] = paths[i].resolve(strict=True).relative_to(root).as_posix()
+            if preview.is_relative_to(workspace):
+                preview.rename(ready / filename)
+            else:
+                shutil.copyfile(preview, ready / filename)
+        if revision is not None:
+            report["revision"] = revision
+        (ready / "compare-report.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        template = (ROOT / "audio_compare.html").read_text(encoding="utf-8")
+        data = {key: report[key] for key in ("sample_rate", "sample_frames", "range", "match")}
+        if revision is not None and "markers" in revision:
+            data["markers"] = revision["markers"]
+        (ready / "comparison.html").write_text(template.replace("<!-- COMPARE_DATA -->",
+            json.dumps(data, allow_nan=False)), encoding="utf-8")
+        ready.rename(output)
+    return report
 
 
 def main():
@@ -388,14 +678,34 @@ def main():
     source.add_argument("--stem", action="append")
     bounce.add_argument("--project-root", type=Path, default=Path.cwd())
     bounce.add_argument("--out-dir", type=Path, required=True)
+    bounce.add_argument("--export-stems", action="store_true")
     meter = commands.add_parser("measure")
     meter.add_argument("audio", type=Path)
-    for command in (bounce, meter):
+    comparison = commands.add_parser("compare")
+    comparison.add_argument("--approved", type=Path, required=True)
+    comparison.add_argument("--candidate", type=Path, required=True)
+    comparison.add_argument("--project-root", type=Path, default=Path.cwd())
+    comparison.add_argument("--out-dir", type=Path, required=True)
+    comparison.add_argument("--start", type=int)
+    comparison.add_argument("--end", type=int)
+    verification = commands.add_parser("verify-stems")
+    verification.add_argument("--reference", type=Path, required=True)
+    verification.add_argument("--stem", action="append", required=True)
+    verification.add_argument("--project-root", type=Path, default=Path.cwd())
+    verification.add_argument("--out-dir", type=Path, required=True)
+    for command in (bounce, meter, comparison, verification):
         command.add_argument("--ffmpeg", default="ffmpeg")
     args = parser.parse_args()
     try:
         if args.command == "render":
             render(args, args.project_root.resolve(strict=True), args.out_dir.resolve())
+        elif args.command == "compare":
+            report = compare_sessions(args, args.project_root.resolve(strict=True), args.out_dir.resolve())
+            print(json.dumps(report, allow_nan=False))
+        elif args.command == "verify-stems":
+            report = verify_stems(args, args.project_root.resolve(strict=True), args.out_dir.resolve())
+            print(json.dumps(report, allow_nan=False))
+            return 0 if report["passed"] else 2
         else:
             source = audio_file(args.audio)
             with TemporaryDirectory(prefix="gaw-meter-") as folder:

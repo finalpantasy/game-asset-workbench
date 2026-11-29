@@ -92,6 +92,30 @@ Call `gaw_vfx_flipbook` with a `preset` or a project-relative `recipe` and a new
 
 Set `--audio-library-config` when launching the server. Sync with `gaw_audio_library_sync`, search the resulting catalog with `gaw_audio_library_search`, and prepare a session with `gaw_audio_library_arrange`. Pass the resulting session path to `gaw_audio_mix`. The `gaw_audio_library_add` tool registers project-relative directories. [Audio library setup](audio-library.md)
 
+Filter assets by `category` with `gaw_audio_library_search` or pass a CatID or synonym in `query`. Use `gaw_audio_library_ucs_lookup` to find a code before assigning it with `gaw_audio_library_tag_ucs`. Pass the catalog path, the `asset` ID, and `cat_id` or `clear: true`. Studio and MCP read corrections from the same registry. [UCS tagging](audio-library.md#find-and-tag-sound-effects)
+
+Call `gaw_audio_library_review_stems` to see which clips a new export affects, how long it is, and whether it fits the saved edits. Pass the chosen IDs to `gaw_audio_library_revise_stems` to save a new session. Its import report links to the approved source. [Review revised stems](audio-library.md#review-revised-stems)
+
+Use `gaw_audio_library_compare_stems` to render the selected revisions for a blind listening review before saving a take. Use `gaw_audio_mix_compare` for two saved sessions. Both produce comparison WAVs, a listening page, and a measurement report. Export the cue's audible stems with `export_stems` on `gaw_audio_mix`, or check existing deliveries with `gaw_audio_mix_verify_stems`. [Comparison and delivery workflow](audio-mix.md#compare-and-verify-deliveries)
+
+Use `gaw_audio_cue_import_ffix` for recorded battle timing or supply a sample-indexed timing file. Inspect layer placements and selected variants with `gaw_audio_cue_plan`. Render cue audio and optional recorded picture with `gaw_audio_cue_render`, or compare two recipes against the same timing with `gaw_audio_cue_compare`. The `cache` argument identifies an existing project folder for verified renders. [Cue recipes and timing](audio-mix.md#author-a-game-sound-cue)
+
+Use `gaw_audio_cue_export_events` with a recipe, timing, optional seed, and new output folder to print the selected WAV layers and write their event offsets to `event-cue.json`. [Event export](audio-mix.md#export-event-layers)
+
+Use `gaw_audio_attack_review` with a session and a file of intended attack positions. Set `output` to save the proposed edit recipe when a consistent correction fits the linked mics. Apply it to a new session with `gaw_audio_session_edit`. [Attack review](audio-library.md#review-attack-timing)
+
+`gaw_audio_mix_review` finds low-mid hotspots, the clips that contribute to them, and audible tails across a saved session's loop end. Optional `start` and `end` restrict the spectral scan to that sample range. [Mix review](audio-library.md#review-mix-balance-and-loop-tails)
+
+`gaw_audio_dawproject_export` packages a saved session with its WAVs. For a returned archive, `gaw_audio_dawproject_import` opens the arrangement in a new output folder. An unchanged archive also restores the GAW edits and mastering. [DAWproject exchange](audio-library.md#exchange-an-audio-session-with-another-daw)
+
+`gaw_audio_library_place_stems` converts manifest origins to the session rate. Use the returned `layout` with `gaw_audio_library_arrange`. Check `preroll_samples` and `missing_origin` before applying it to an existing arrangement. [Arrange and bounce](audio-library.md#arrange-and-bounce)
+
+`gaw_audio_reaper_export` creates a new folder with an editable RPP, its WAVs, a ZIP, and a library reference. `gaw_audio_reaper_import` accepts a project-relative RPP and an optional original reference. It writes a new session and reports the source project hash. Configure ProjectConverter when starting MCP. [REAPER setup](audio-library.md#reaper-projects)
+
+`gaw_audio_aaf_export` creates an AAF from a saved session. It returns clip positions, omitted muted tracks, and any common gain adjustment. Install pyaaf2 in the Python environment running MCP. [AAF setup](audio-library.md#export-aaf-for-ardour-or-logic-pro)
+
+Pass the original GAW archive as `reference` if another DAW drops the source records. The tool reports the number of restored links. Look in `import-report.json` for each matched source and its transform, including printed processing or stretching. [DAWproject exchange](audio-library.md#exchange-an-audio-session-with-another-daw)
+
 Use `gaw_audio_session_inspect` and `gaw_audio_session_edit` on saved mix files. The edit tool accepts an ordered recipe of splits, trims, moves, removals, and clip settings and writes a new session. It uses the project root without requiring a library registry. [Timeline edit recipe](audio-library.md#cli-and-mcp)
 
 ### FFIX Capture Review

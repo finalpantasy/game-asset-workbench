@@ -26,9 +26,23 @@ jobs:
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@686976e191b89faba57d3206551f0f330d8cb249 # stable
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          dotnet-version: '10.0.101'
 
       - name: Build
         run: cargo build --release --locked
+
+      - name: Build the JSFX effect host
+        run: python tools/build_jsfx_host.py --out-dir target/jsfx
+
+      - name: Build the optional REAPER converter for testing
+        run: python tools/build_projectconverter.py
+
+      - name: Build Windows Workbench
+        run: |
+          dotnet publish tools/windows_desktop/Workbench.csproj -c Release -o target/windows-desktop -p:RestoreLockedMode=true
+          python tools/build_audio_runtime.py --out-dir target/windows-audio-runtime
 
       - name: Verify native tests and paint commands
         run: |
@@ -43,14 +57,17 @@ jobs:
           version=${TAG:-dev-${GITHUB_SHA::7}}
           name="gaw-${version}-windows-x64.zip"
           mkdir -p out
-          python - "out/$name" <<'PY'
+          python - "out/$name" "$version" <<'PY'
           import sys, zipfile
           from pathlib import Path
           native_helpers = (
               "uv_relayout.py", "face_fit.py", "character_scene.py", "character_layer_check.py",
               "audio_review.py", "audio_remaster.py", "gaw_mcp.py",
-              "audio_mix.py", "audio_mix.html",
+              "audio_mix.py", "audio_mix.html", "audio_compare.html",
+              "audio_cues.py", "audio_cue_workshop.html", "audio_cue_workshop.js",
               "audio_library.py", "audio_library.html", "audio_library_studio.js", "audio_session.py",
+              "audio_attack.py", "audio_mix_review.py", "audio_dawproject.py", "audio_ucs.py", "audio_provenance.py",
+              "audio_jsfx.py", "audio_reaper.py", "build_projectconverter.py", "audio_aaf.py", "audio-aaf-requirements.txt",
               "vfx_particles.py", "vfx_particles.cs", "vfx_preview.html",
               "vfx_unity.py", "vfx_unity_mesh.cs",
               "vfx_flipbook.py", "vfx_render.js", "vfx_gpu.js", "vfx_physics.py",
@@ -59,6 +76,9 @@ jobs:
           )
           helpers = [Path("tools") / name for name in native_helpers]
           helpers.extend(Path("tools/vendor").glob("wavesurfer-*"))
+          helpers.extend(Path("tools/vendor").glob("ucs-*"))
+          helpers.extend(sorted(Path("tools/vendor/jsfx").iterdir()))
+          helpers.extend(sorted(Path("tools/projectconverter").iterdir()))
           for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit"):
               helpers.extend(
                   path for path in sorted((Path("tools") / folder).iterdir())
@@ -69,10 +89,23 @@ jobs:
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
               for src, arc in (('target/release/gaw.exe', 'gaw.exe'),
                                ('target/release/zidane-inspector.exe', 'zidane-inspector.exe'),
+                               ('target/windows-desktop/Game Asset Workbench.exe', 'Game Asset Workbench.exe'),
+                               ('tools/windows_desktop/Install-GawWorkbench.ps1', 'Install-GawWorkbench.ps1'),
+                               ('tools/windows_desktop/Install Game Asset Workbench.cmd', 'Install Game Asset Workbench.cmd'),
                                ('README.md', 'README.md'), ('LICENSE', 'LICENSE')):
                   z.write(src, arc)
+              z.writestr("release-version.txt", sys.argv[2] + "\n")
+              for path in sorted(Path("target/windows-desktop/licenses").glob("*.txt")):
+                  z.write(path, "licenses/" + path.name)
+              python = Path("target/windows-audio-runtime")
+              for path in sorted(python.rglob("*")):
+                  if path.is_file():
+                      z.write(path, "runtime/python/" + path.relative_to(python).as_posix())
               for path in [*docs, *helpers]:
                   z.write(path, path.as_posix())
+              z.write("target/jsfx/gaw-jsfx-host.exe", "tools/gaw-jsfx-host.exe")
+              for path in sorted(Path("target/jsfx/licenses").glob("*.txt")):
+                  z.write(path, "tools/licenses/jsfx/" + path.name)
               for skill in ("gaw", "gaw-vfx", "gaw-orchestration"):
                   for path in sorted((Path("skills") / skill).rglob("*")):
                       if path.is_file() and "local" not in path.parts:
@@ -96,6 +129,26 @@ jobs:
           ffmpeg -version
           GAW_MIX_TOOLS="$bundle/tools" python tools/test_audio_mix.py
           GAW_LIBRARY_TOOLS="$bundle/tools" python tools/test_audio_library.py
+          GAW_CUE_AUDIO_TOOLS="$bundle/tools" python tools/test_audio_cues.py
+          GAW_DAWPROJECT_TOOLS="$bundle/tools" python tools/test_audio_dawproject.py
+          GAW_JSFX_TOOLS="$bundle/tools" GAW_JSFX_TEST_HOST="$bundle/tools/gaw-jsfx-host.exe" python tools/test_audio_jsfx.py
+          GAW_REAPER_TOOLS="$bundle/tools" GAW_TEST_PROJECTCONVERTER="$(cygpath -m "$PWD/target/projectconverter")" python tools/test_audio_reaper.py
+          python -m venv "$bundle/attack-venv"
+          "$bundle/attack-venv/Scripts/python.exe" -m pip install --disable-pip-version-check "librosa==0.11.0"
+          "$bundle/attack-venv/Scripts/python.exe" -m pip install --disable-pip-version-check --require-hashes --only-binary=:all: -r "$bundle/tools/audio-aaf-requirements.txt"
+          GAW_AAF_TOOLS="$bundle/tools" "$bundle/attack-venv/Scripts/python.exe" tools/test_audio_aaf.py
+          GAW_ATTACK_TOOLS="$bundle/tools" "$bundle/attack-venv/Scripts/python.exe" tools/test_audio_attack.py
+          GAW_MIX_REVIEW_TOOLS="$bundle/tools" "$bundle/attack-venv/Scripts/python.exe" tools/test_audio_mix_review.py
+          sandbox=$(cygpath -m "$(mktemp -d)")
+          BUNDLE="$bundle" AUDIO_SMOKE="$sandbox" pwsh -NoProfile -Command '
+              $launcher = & (Join-Path $env:BUNDLE "Install-GawWorkbench.ps1") -InstallRoot $env:AUDIO_SMOKE -NoShortcuts
+              $project = Join-Path $env:AUDIO_SMOKE "startup-project"
+              $receipt = Join-Path $project "startup.json"
+              $args = "--project `"$project`" --smoke-test `"$receipt`""
+              $app = Start-Process -FilePath $launcher -ArgumentList $args -Wait -PassThru -WindowStyle Hidden
+              $result = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+              if ($app.ExitCode -ne 0 -or !$result.aaf -or !$result.jsfx) { throw "Audio Studio startup failed: $result" }
+          '
           python "$bundle/tools/prop_portability/make_fixture.py" "$bundle/crate-fixture"
           pwsh -NoProfile -File "$bundle/tools/prop_portability/Verify-Prop.ps1" -Gaw "$bundle/gaw.exe" -Fixture "$bundle/crate-fixture"
 
