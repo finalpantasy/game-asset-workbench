@@ -28,16 +28,21 @@ def view_bytes(j, binbuf, vi):
     return bytes(binbuf[s:s + v["byteLength"]])
 
 
-def accessor(j, binbuf, ai):
+def accessor(j, binbuf, ai, *, normalized=False):
     a = j["accessors"][ai]
+    if "sparse" in a:
+        raise ValueError(f"accessor {ai}: sparse values are not supported by lockkit")
     v = j["bufferViews"][a["bufferView"]]
-    dt = np.dtype(CT[a["componentType"]])
+    dt = np.dtype(CT[a["componentType"]]).newbyteorder("<")
     n = NC[a["type"]]
-    off = v.get("byteOffset", 0) + a.get("byteOffset", 0)
-    stride = v.get("byteStride", 0)
-    assert stride in (0, dt.itemsize * n), "interleaved not supported"
-    arr = np.frombuffer(bytes(binbuf[off:off + a["count"] * n * dt.itemsize]), dt)
-    return arr.reshape(a["count"], n) if n > 1 else arr.copy()
+    off = a.get("byteOffset", 0)
+    stride = v.get("byteStride", dt.itemsize * n)
+    data = view_bytes(j, binbuf, a["bufferView"])
+    arr = np.ndarray((a["count"], n), dtype=dt, buffer=data, offset=off,
+                     strides=(stride, dt.itemsize)).copy()
+    if normalized and a.get("normalized") and dt.kind in "iu":
+        arr = np.maximum(arr.astype(np.float32) / np.iinfo(dt).max, -1)
+    return arr if n > 1 else arr[:, 0]
 
 
 def save(path, j, chunks):

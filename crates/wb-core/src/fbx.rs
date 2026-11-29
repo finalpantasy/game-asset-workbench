@@ -404,13 +404,13 @@ fn vertex_normals(pos: &[[f32; 3]], tris: &[[u32; 3]]) -> Vec<[f64; 3]> {
 }
 
 /// glTF normals per model mesh (same order as `Model::meshes`); None where the primitive has none.
-fn gltf_normals(model: &Model) -> Vec<Option<Vec<[f64; 3]>>> {
+pub(crate) fn gltf_normals(model: &Model) -> Vec<Option<Vec<[f64; 3]>>> {
     let glb = &model.glb;
     let mut out = Vec::new();
     for m in glb.list("meshes") {
         for p in m.get("primitives").and_then(Value::as_array).into_iter().flatten() {
             let n = p.get("attributes").and_then(|a| a.get("NORMAL")).and_then(Value::as_u64).and_then(|a| glb.accessor(a as usize).ok());
-            out.push(n.map(|a| (0..a.count).map(|i| [a.get(i, 0), a.get(i, 1), a.get(i, 2)]).collect()));
+            out.push(n.filter(|a| a.ncomp == 3).map(|a| (0..a.count).map(|i| [a.get(i, 0), a.get(i, 1), a.get(i, 2)]).collect()));
         }
     }
     out

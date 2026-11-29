@@ -203,6 +203,10 @@ def main():
         ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), BELOW_NORMAL)
     except Exception:
         pass
+    if "--cross-mesh" in sys.argv[1:]:
+        from strand_surface import main as cross_mesh
+        cross_mesh(sys.argv[1:])
+        return
     stock, locks_dir, hd_png, out_png = sys.argv[1:5]
     for kv in sys.argv[5:]:
         k, v = kv.split("=", 1)

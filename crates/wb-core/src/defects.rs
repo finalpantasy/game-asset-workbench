@@ -21,6 +21,9 @@ use crate::strands;
 use crate::{Model, Texture};
 use std::collections::{BTreeMap, HashMap};
 
+mod hair_checks;
+pub use hair_checks::{direction_conflicts, winding};
+
 /// Per mesh, per triangle: true for the triangles under inspection.
 pub type Keep = Vec<Vec<bool>>;
 
@@ -88,10 +91,12 @@ pub enum Kind {
     LayerCut,
     Grain,
     CardEdge,
+    Winding,
+    DirectionConflict,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [Kind::Jagged, Kind::Discolor, Kind::Stripe, Kind::Direction, Kind::Gutter, Kind::Blur, Kind::Flat, Kind::Speck, Kind::Stipple, Kind::LayerCut, Kind::Grain, Kind::CardEdge];
+    pub const ALL: [Kind; 14] = [Kind::Jagged, Kind::Discolor, Kind::Stripe, Kind::Direction, Kind::Gutter, Kind::Blur, Kind::Flat, Kind::Speck, Kind::Stipple, Kind::LayerCut, Kind::Grain, Kind::CardEdge, Kind::Winding, Kind::DirectionConflict];
     pub fn tag(self) -> &'static str {
         match self {
             Kind::Jagged => "jagged-edge",
@@ -106,6 +111,8 @@ impl Kind {
             Kind::LayerCut => "layer-direction-cut",
             Kind::Grain => "lock-scale",
             Kind::CardEdge => "card-edge",
+            Kind::Winding => "winding-flip",
+            Kind::DirectionConflict => "strand-direction-conflict",
         }
     }
     /// What `Defect::raw` measures.
@@ -123,6 +130,8 @@ impl Kind {
             Kind::LayerCut => "Lab step across a hard cut between two triangles",
             Kind::Grain => "times more fibre-scale energy share than the reference",
             Kind::CardEdge => "Lab step across an edge where two cards meet flush",
+            Kind::Winding => "winding evidence (normal disagreement or shared edges)",
+            Kind::DirectionConflict => "secondary-to-primary screen strand power",
         }
     }
     pub fn limit(self) -> f64 {
@@ -139,6 +148,8 @@ impl Kind {
             Kind::LayerCut => LAYER_DE,
             Kind::Grain => LOCK_RATIO,
             Kind::CardEdge => EDGE_DE,
+            Kind::Winding => 1.0,
+            Kind::DirectionConflict => hair_checks::CONFLICT_LIMIT,
         }
     }
 }

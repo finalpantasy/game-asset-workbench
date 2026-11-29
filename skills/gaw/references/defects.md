@@ -1,6 +1,6 @@
 # defects: where exactly is it messy?
 
-`gaw defects` turns "it looks messy" into a list of specific places to fix. Give it a candidate GLB, optionally a reference GLB and a part. It draws close-ups and game-distance views, runs twelve detectors, and writes `defects.json` plus one crop sheet per kind. Flags: `gaw help`. Three flags help when a number is not enough: `--all-views` writes every view plus `views/overview-<view>.png` with each defect boxed in its kind's color (yellow jagged, magenta discoloration, cyan stripe, orange direction, blue gutter, red blur, green flat, white speck, pink layer cut, lime lock scale, sky blue card edge), `--probe VIEW:X:Y` prints what sits under one pixel (mesh, triangle, island, UV, texel, alpha around it, whether it is in the part), and `--dump-tiles` writes the per-tile numbers to `tiles.json`.
+`gaw defects` turns "it looks messy" into a list of specific places to fix. Give it a candidate GLB, optionally a reference GLB and a part. It draws close-ups and game-distance views, runs the applicable detectors, and writes `defects.json` plus one crop sheet per kind. Flags: `gaw help`. Three flags help when a number is not enough: `--all-views` writes every view plus `views/overview-<view>.png` with each defect boxed in its kind's color (yellow jagged, magenta discoloration, cyan stripe, orange direction, blue gutter, red blur, green flat, white speck, pink layer cut, lime lock scale, sky blue card edge), `--probe VIEW:X:Y` prints what sits under one pixel (mesh, triangle, island, UV, texel, alpha around it, whether it is in the part), and `--dump-tiles` writes the per-tile numbers to `tiles.json`.
 
 ```
 gaw defects cand.glb --part hair --ref stock.glb --out-dir OUT
@@ -8,7 +8,7 @@ gaw defects cand.glb --part hair --ref stock.glb --out-dir OUT
 
 `--out-dir` must be new or empty. `--part` takes `hair`, a kit part, a bone group (`head`, `torso`, `arm_L`) or a mesh name; several names separated by commas. A candidate with a new atlas has no kit parts, so use a bone group there. `--ref` fits the cameras to the reference's part, so two models are drawn the same way and their loads compare.
 
-## The twelve detectors
+## Detectors
 
 | Kind | What it measures | Needs |
 |---|---|---|
@@ -24,6 +24,8 @@ gaw defects cand.glb --part hair --ref stock.glb --out-dir OUT
 | `layer-direction-cut` | A run of pixels where one triangle ends and the next starts, with the colour two pixels either side differing hard: a layer that stops dead. Welded edges (shared edge, UVs run on) are skipped | close views |
 | `card-edge` | Two cards that meet flush (not welded, planes within 0.2% of the model's size in depth), a run of 30 px or more with a colour step of 6 Lab or more across it, and strands that cross the edge at 30 degrees or more: the hard card edge that `layer-direction-cut` cannot see. See "card-edge: how it works" | close views |
 | `lock-scale` | 48 px tiles whose share of fibre-scale energy (1 to 3 px) among all four scales (fibre, strand, lock, broad) is at least 2.0x the reference's median for the view: fine wood-grain stripes where the reference has broad locks | close views, `--ref` |
+| `winding-flip` | Face normals opposing authored normals, inconsistent shared-edge winding, and coincident faces with the same winding. Opposite faces of a stock sheet are recognized. Thin offset backs that copy the front's normals still get the edge check. | mesh |
+| `strand-direction-conflict` | Two strong stroke directions at least 45 degrees apart in a close-up. The report gives the weaker direction's power as a share of the stronger one. | hair close-ups |
 
 Every defect has a score. 1.0 sits on the kind's limit, higher is worse. The limit constants live in `wb-core/src/defects.rs` and are provisional (calibration below).
 
@@ -188,10 +190,13 @@ What the flags can hide, so keep the eye check: a model painted uniformly flat o
 
 `gaw closelook --marks MARKS.json --reference REF.glb --candidates A.glb B.glb --out-dir NEW_DIR` draws each mark's crop from the same orbit view of every model (cameras fitted to the reference's part, so crops line up between models and with the `screen_box` values in `defects.json`), reference first, side by side with labels. It writes `closelook.png` plus `closelook-items-A-B.png` splits (5 marks each, `--rows`). Use it after every gate run: the gate says where, the sheet says whether you agree. The default orbit crops frame a mark slightly differently than the hair session's pairs (`close-look-pairs-*.png`); `--camera turntable` uses the hair session's own cameras and crops.
 
-Two camera sets (`--camera orbit|turntable`, or `"camera"` in the marks file):
+Choose `--camera orbit|turntable|macro` or set `"camera"` in the marks file.
 
 - `orbit` (default): the orbit views above, 768 px, marks in `zidane-hair-marks.json`.
 - `turntable`: the close-up cameras of `gaw hair` (front, left, back, right; orthographic, fitted to the reference part, 480 px panels, the same crops as the hair session's `close-look-pairs-*.png`). Marks in `zidane-hair-marks-turntable.json` carry the crop box the hair session uses for each mark (`box`: x0 y0 x1 y1 in panel pixels, or `x y r` for a square around the circle).
+- `macro` uses `macro_under_chin`, `macro_behind_ear_l`, `macro_behind_ear_r`, `macro_inner_bang`, and `macro_top_v_part`. The cameras match `gaw defects --oblique-macros` for the same reference and part. Macro renders hide overlay meshes. The under-chin camera focuses on the head and hair to keep the torso clear of the frame.
+
+Run `gaw closelook --oblique-macros --reference REF.glb --candidates A.glb B.glb --out-dir OUT` to compare all five views without preparing marks. Add the same flag to an orbit marks run to include macro marks.
 
 `--boxes DIR,DIR,..` draws a run's defect boxes on its column: one `gaw defects` or `gaw gate` run folder per column, reference first, `-` for none (for a gate run, use `GATE_OUT/reference` and `GATE_OUT/candidate`). Colors: jagged yellow, discoloration magenta, seam-stripe cyan, direction-break orange, dark-gutter blue, smear red, flat green, speck white, layer cut pink, lock-scale lime, card edge sky blue. On orbit sheets the box is the run's screen box; on turntable sheets it is the projection of the marked triangles, so it covers the whole cards and runs larger than the orbit box. `--box-kinds` picks the kinds. Pass the same candidate twice with two run folders to compare two detector versions on one picture.
 

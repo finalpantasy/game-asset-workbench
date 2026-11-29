@@ -947,8 +947,32 @@ pub struct PaintView {
     /// The painted picture at its own size.
     pub paint: Img,
     pub reg: Registration,
+    pub local_warp: Option<warp::LocalWarp>,
+    pub local_report: Value,
     /// Per guide pixel, how much the paint differs from the render (0 = same, 1 = edited).
     pub edit: Vec<f32>,
+}
+
+mod guard;
+pub mod warp;
+
+pub fn aligned_paint(paint: &Img, reg: &Registration, local_warp: Option<&warp::LocalWarp>, use_mask: bool) -> Img {
+    if local_warp.is_none() && !use_mask {
+        return warp_to_guide(paint, reg);
+    }
+    let mut out = Img::new(reg.w, reg.h, [0; 4]);
+    for y in 0..reg.h {
+        for x in 0..reg.w {
+            let xy = (x as f32 + 0.5, y as f32 + 0.5);
+            let (u, v) = local_warp.map_or(xy, |m| m.map(xy.0, xy.1));
+            let (px, py) = reg.apply(u, v);
+            let (px, py) = (px * reg.k, py * reg.k);
+            if px < 0. || py < 0. || px >= paint.w as f32 || py >= paint.h as f32 { continue; }
+            let (c, _) = guard::sample(paint, px, py, |_| true);
+            out.rgba[4 * (y * reg.w + x)..][..4].copy_from_slice(&c.map(|v| v.round().clamp(0., 255.) as u8));
+        }
+    }
+    out
 }
 
 /// How much each pixel of the registered paint differs from the render. With `gate` 0 everything counts.
@@ -1006,11 +1030,14 @@ pub struct BakeOptions {
     /// Views blend with weight cos(angle)^p on top of the angle ramp: 0 = every straight-on view counts the same,
     /// larger values let the straightest view dominate (sharper, less averaging of slightly misaligned views).
     pub sharp_power: f32,
+    /// Lab tolerance outside the target palette's sampled convex hull, with strand-only refill.
+    pub palette_tol: Option<f32>,
+    pub flow_seams: bool,
 }
 
 impl Default for BakeOptions {
     fn default() -> Self {
-        BakeOptions { pad: 16, grazing_max_deg: 78.0, grazing_full_deg: 50.0, min_weight: 0.02, seam_pass: true, seam_radius: 8.0, seam_max_delta: 40.0, allow_shared: false, depth_eps: 0.0015, fill: false, sharp_power: 0.0 }
+        BakeOptions { pad: 16, grazing_max_deg: 78.0, grazing_full_deg: 50.0, min_weight: 0.02, seam_pass: true, seam_radius: 8.0, seam_max_delta: 40.0, allow_shared: false, depth_eps: 0.0015, fill: false, sharp_power: 0.0, palette_tol: None, flow_seams: false }
     }
 }
 
@@ -1101,6 +1128,13 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
     if masks.tri_allowed.len() != ntri {
         return Err("triangle mask does not match the model".into());
     }
+    for pv in views {
+        let cells = pv.view.w * pv.view.h;
+        if pv.view.ids.len() != cells || pv.view.depth.len() != cells || pv.edit.len() != cells
+            || pv.view.ids.iter().any(|&id| id >= 0 && id as usize >= ntri) {
+            return Err(format!("view {} sidecars do not match this model and guide", pv.view.spec.name));
+        }
+    }
     let loc = tri_locs(model);
     let (lo, hi) = render::bounds(model);
     let ext = sub3(hi, lo);
@@ -1139,9 +1173,14 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
     let cfull = o.grazing_full_deg.to_radians().cos();
     let depth_eps = o.depth_eps * diag;
     let share = |a: usize, b: usize| topo.weld[a].iter().any(|w| topo.weld[b].contains(w));
+    let same_surface = |a: usize, b: usize| {
+        a == b || (loc[a].0 == loc[b].0 && masks.tri_allowed[b]
+            && topo.weld[a].iter().filter(|w| topo.weld[b].contains(w)).count() >= 2)
+    };
 
     let mut atlases = Vec::new();
     let mut view_stats: Vec<(usize, usize)> = vec![(0, 0); views.len()]; // visible, contributing
+    let mut palette_rejected_by_view = vec![0usize; views.len()];
     let mut seam_json: Vec<Value> = Vec::new();
     for &im in &image_ids {
         let orig = &imgs[&im];
@@ -1189,6 +1228,8 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                 }
             }
         }
+        let mut palettes = o.palette_tol.map(|_| guard::palettes(orig, &loc, &owner, &perm, model.meshes.len()));
+        let mut palette_rejected = 0usize;
         // Accumulate paint.
         let mut acc = vec![0.0f32; w * h * 4];
         let mut wmax = vec![0.0f32; w * h];
@@ -1217,6 +1258,7 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                     if owner[ti_] != g as u32 + 1 || !perm[ti_] {
                         return;
                     }
+                    if o.palette_tol.is_some() && orig.rgba[4 * ti_ + 3] < 128 { return; }
                     let p = [
                         bc[0] * pa[0] + bc[1] * pb[0] + bc[2] * pc[0],
                         bc[0] * pa[1] + bc[1] * pb[1] + bc[2] * pc[1],
@@ -1242,10 +1284,11 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                     let pw = rig.pixel_size(sp[2]);
                     let tan = ((1.0 - cosv * cosv).max(0.0).sqrt() / cosv).min(4.0);
                     let tol = depth_eps + pw * (0.75 + 1.5 * tan);
-                    if (sp[2] - pv.view.depth[i0]).abs() > tol {
+                    if !pv.view.depth[i0].is_finite() || (sp[2] - pv.view.depth[i0]).abs() > tol {
                         return;
                     }
-                    if id as usize != g && !share(g, id as usize) {
+                    let strict = o.palette_tol.is_some() || !pv.local_report.is_null();
+                    if !if strict { same_surface(g, id as usize) } else { id as usize == g || share(g, id as usize) } {
                         return;
                     }
                     // The four pixels a bilinear sample reads must show the same surface (no silhouette bleed).
@@ -1254,19 +1297,30 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                     for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                         let (xx, yy) = ((bx + dx).clamp(0, vw as i64 - 1) as usize, (by + dy).clamp(0, vh as i64 - 1) as usize);
                         let j = yy * vw + xx;
-                        if pv.view.ids[j] < 0 || (pv.view.depth[j] - sp[2]).abs() > 2.0 * tol {
+                        if pv.view.ids[j] < 0 || !pv.view.depth[j].is_finite() || (pv.view.depth[j] - sp[2]).abs() > 2.0 * tol
+                            || (strict && !same_surface(g, pv.view.ids[j] as usize)) {
                             return;
                         }
                     }
                     view_stats[vi].0 += 1;
                     let ang = smooth01((cosv - cmin) / (cfull - cmin).max(1e-3));
                     let edit = bil(&pv.edit, vw, vh, sp[0], sp[1]);
-                    let (qx, qy) = pv.reg.apply(sp[0], sp[1]);
+                    let (u, v) = pv.local_warp.as_ref().map_or((sp[0], sp[1]), |m| m.map(sp[0], sp[1]));
+                    let (qx, qy) = pv.reg.apply(u, v);
                     let (sx, sy) = (qx * pv.reg.k, qy * pv.reg.k);
                     if sx < 0.0 || sy < 0.0 || sx > pv.paint.w as f32 || sy > pv.paint.h as f32 {
                         return;
                     }
-                    let c = pv.paint.bilinear(sx, sy);
+                    let c = if let (Some(tol), Some(palettes)) = (o.palette_tol, palettes.as_mut()) {
+                        let Some(pal) = palettes[mi].as_mut() else { return; };
+                        let (color, rejected) = guard::sample(&pv.paint, sx, sy, |tap| pal.accepts(tap, tol));
+                        if rejected { palette_rejected += 1; palette_rejected_by_view[vi] += 1; }
+                        color
+                    } else if !pv.local_report.is_null() {
+                        guard::sample(&pv.paint, sx, sy, |_| true).0
+                    } else {
+                        pv.paint.bilinear(sx, sy)
+                    };
                     let wt = ang * edit * (c[3] / 255.0);
                     if wt <= 0.0 {
                         return;
@@ -1316,7 +1370,28 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
         // Fill pass: push-pull inside each island. Known texels weigh as much as their bake strength.
         let mut filled = vec![false; w * h];
         let mut fill_json = Value::Null;
-        if o.fill {
+        let flow = o.palette_tol.map(|_| guard::directions(model, masks, im, orig));
+        if let Some(dir) = flow.as_deref() {
+            let refill = guard::Refill { size: [w, h], owner: &owner, island: &topo.island, allowed: &perm,
+                                         direction: dir, strength: &strength, pure: &paint_avg };
+            let (mut holes, mut n) = (0usize, 0usize);
+            if strength.iter().any(|&v| v > 0.) {
+                for i in 0..w * h {
+                    if perm[i] && strength[i] <= 0. && orig.rgba[4 * i + 3] >= 128 {
+                        holes += 1;
+                        if let Some(col) = refill.at(i) {
+                            filled[i] = true;
+                            baked[4 * i..][..3].copy_from_slice(&col);
+                            n += 1;
+                        }
+                    }
+                }
+            } else {
+                holes = (0..w * h).filter(|&i| perm[i] && orig.rgba[4 * i + 3] >= 128).count();
+            }
+            fill_json = json!({"method": "3D surface strand flow", "holes": holes, "holes_filled": n,
+                               "holes_left_unfilled": holes - n});
+        } else if o.fill {
             let mut groups: HashMap<u32, Vec<usize>> = HashMap::new();
             for i in 0..w * h {
                 if perm[i] && owner[i] > 0 {
@@ -1366,6 +1441,7 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
             pa: Vec<[f32; 2]>,
             pb: Vec<[f32; 2]>,
             valid: Vec<bool>,
+            inward: [[f32; 2]; 2],
         }
         let to_px = |p: [f32; 2]| [p[0] * w as f32, p[1] * h as f32];
         let tri_center = |g: usize| -> [f32; 2] {
@@ -1415,7 +1491,7 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                 pb.push(qb);
                 valid.push(ok);
             }
-            preps.push(Prep { e, sa: [a0, a1], sb: [b0, b1], pa, pb, valid });
+            preps.push(Prep { e, sa: [a0, a1], sb: [b0, b1], pa, pb, valid, inward: [da, db] });
         }
         let seam_err = |rgba: &[u8]| -> (f64, usize) {
             let (mut s, mut n) = (0.0f64, 0usize);
@@ -1435,7 +1511,7 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
         let (err_input, n_samples) = seam_err(&orig.rgba);
         let (err_baked, _) = seam_err(&baked);
         let mut seam_texels_moved = 0usize;
-        if o.seam_pass && !preps.is_empty() {
+        if o.seam_pass && o.palette_tol.is_none() && !preps.is_empty() {
             let mut dsum = vec![0.0f32; w * h * 3];
             let mut wsum = vec![0.0f32; w * h];
             let r = o.seam_radius.max(1.0);
@@ -1505,6 +1581,31 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
                 if moved {
                     seam_texels_moved += 1;
                 }
+            }
+        }
+        let mut directional = false;
+        if let (true, Some(dir), Some(tolerance)) = (o.flow_seams, flow.as_deref(), o.palette_tol) {
+            let refill = guard::Refill { size: [w, h], owner: &owner, island: &topo.island, allowed: &perm,
+                                         direction: dir, strength: &strength, pure: &paint_avg };
+            let mut pass = guard::StrandSeams { refill, stock: orig, baked: &baked,
+                radius: o.seam_radius.round().clamp(1., 24.) as usize, deltas: Default::default() };
+            for p in &preps {
+                let tris = [p.e.ta, p.e.tb];
+                if !guard::across_seam(model, &loc, tris, dir, [w, h]) { continue; }
+                for j in (0..p.valid.len()).filter(|&j| p.valid[j]) {
+                    pass.add_pair([p.pa[j], p.pb[j]], p.inward, tris);
+                }
+            }
+            if let Some(hulls) = palettes.as_mut() {
+                seam_texels_moved = pass.apply(&mut fin, |i, rgb| {
+                    let mi = loc[owner[i] as usize - 1].0;
+                    hulls[mi].as_mut().is_some_and(|p| p.accepts(rgb, tolerance))
+                });
+            }
+            directional = seam_texels_moved > 0 && seam_err(&fin).0 < err_baked;
+            if !directional && seam_texels_moved > 0 {
+                fin.copy_from_slice(&baked);
+                seam_texels_moved = 0;
             }
         }
         let (err_seam, _) = seam_err(&fin);
@@ -1599,6 +1700,7 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
             "mean_rgb_difference_after_bake": err_baked,
             "mean_rgb_difference_after_seam_pass": err_seam,
             "texels_moved_by_seam_pass": seam_texels_moved,
+            "strand_seam_pass_applied": directional,
         }));
         let stats = json!({
             "image": name, "size": [w, h],
@@ -1617,6 +1719,9 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
         let seam_pairs: Vec<([f32; 2], [f32; 2])> = preps.iter().flat_map(|p| (0..p.valid.len()).filter(|&j| p.valid[j]).map(|j| (p.pa[j], p.pb[j])).collect::<Vec<_>>()).collect();
         let mut stats = stats;
         stats["fill"] = fill_json;
+        if o.palette_tol.is_some() {
+            stats["palette_guard"] = json!({"samples_with_rejected_taps": palette_rejected});
+        }
         atlases.push(AtlasOut { image: im, name, w, h, orig: orig.rgba.clone(), baked, fin, perm, gutter_ok, strength, views_seen: nview, stats, owner, paint_avg, cos_best: cmax, filled, seam_pairs });
     }
     let views_json: Vec<Value> = views
@@ -1624,7 +1729,8 @@ pub fn bake(model: &Model, views: &[PaintView], masks: &Masks, o: &BakeOptions) 
         .enumerate()
         .map(|(i, v)| {
             json!({ "view": v.view.spec.name, "texels_visible": view_stats[i].0, "texels_with_paint": view_stats[i].1,
-                    "registration": v.reg.to_json() })
+                    "registration": v.reg.to_json(), "local_warp": v.local_report,
+                    "palette_samples_with_rejected_taps": palette_rejected_by_view[i] })
         })
         .collect();
     let seam_total = json!({

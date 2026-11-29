@@ -28,7 +28,7 @@ class Field:
     optional: bool = False
 
     def schema(self):
-        if self.kind in {"views", "strings"}:
+        if self.kind in {"views", "strings", "files"}:
             return {"type": "array", "items": {"type": "string"}, "minItems": 1}
         if self.kind == "named_files":
             return {"type": "object", "additionalProperties": {"type": "string"}, "minProperties": 1,
@@ -93,7 +93,55 @@ BAKE_PAINT = (Field("view_dir", "dir", "--view-dir"), Field("paints", "named_fil
 BAKE_PARTS = (Field("mask_meshes", "strings", "--mask-mesh", True), *options("text", "mask-part"))
 BAKE_MASK = (Field("masks", "named_files", "--mask-png", True), *BAKE_PARTS)
 
+BAKE_WARP = (Field("paint_masks", "named_files", "--paint-mask", True),
+             *options("bool", "local-warp"), *options("number", "warp-max"))
+
 TOOLS = {
+    "gaw_locks": Tool("Measure visible locks on a stock hair mesh.", "gaw", ("locks",), (
+        Field("model", "file"), Field("output", "new_dir", "--out-dir"),
+        Field("parts", "dir", "--parts", True), *options("text", "mesh", "sheet"),
+    ), report_file="locks.json"),
+    "gaw_lockkit_cards": Tool("Build pointed hair cards with one reusable 4K atlas.", "cards", ("--mode", "cards"), (
+        Field("locks", "file"), Field("output", "new_dir"),
+        Field("atlas", "file", "--atlas", True), *options("number", "max-width"),
+    ), report_file="build.json"),
+    "gaw_hair_fit": Tool("Locate gaps and stray triangles against a visible hair measurement.", "gaw", ("hair-fit",), (
+        Field("model", "file"), Field("visible", "file", "--visible"),
+        Field("output", "new_dir", "--out-dir"), *options("text", "mesh"),
+        *options("number", "reach", "min-cover"), *options("int", "sample-step"),
+    ), (0, 1), report_file="hair-fit.json"),
+    "gaw_cut_cards": Tool("Cut stock card geometry to the measured alpha contour.", "cut_cards", (), (
+        Field("stock", "file"), Field("measure_dir", "dir"), Field("output", "new_dir"),
+    ), report_file="cut.json"),
+    "gaw_grade_cap": Tool("Grade the scalp and export a mask for shared strand painting.", "grade_cap", (), (
+        Field("model", "file"), Field("stock_sheet", "file"), Field("hd_sheet", "file"),
+        Field("cut_dir", "dir"), Field("output", "new_dir"), *options("bool", "strand-mask"),
+    ), report_file="scalp-cap.json"),
+    "gaw_strand_paint": Tool("Share a 3D strand field across cards and scalp, with optional hairline sealing.", "strands", (), (
+        Field("model", "file", "--cross-mesh"), Field("locks", "file", "--locks"),
+        Field("cap_mask", "file", "--cap-mask"), Field("output", "new_file", "--out"),
+        *options("text", "card-mesh", "cap-mesh"), *options("number", "strength", "seal-max-gap"),
+        *options("bool", "seal-hairline"),
+    ), report_file=".strands.json"),
+    "gaw_graft": Tool("Graft a donor mesh onto a base rig and run compare and deform-check.", "gaw", ("graft",), (
+        Field("model", "file"), Field("source", "file", "--from"), Field("part", "text", "--part"),
+        Field("output", "new_file", "--out"), Field("locks", "file", "--locks", True),
+        Field("stock", "file", "--stock", True), Field("stock_locks", "file", "--stock-locks", True),
+        Field("parts", "dir", "--parts", True), *options("text", "base-mesh", "from-mesh"), *options("int", "steps"),
+    ), (0, 1), report_file="graft.json"),
+    "gaw_defects": Tool("Locate visual defects and render optional oblique hair macros.", "gaw", ("defects",), (
+        Field("model", "file"), Field("output", "new_dir", "--out-dir"), Field("ref", "file", "--ref", True),
+        Field("parts", "dir", "--parts", True),
+        *options("text", "part", "kinds"), *options("bool", "oblique-macros"),
+    ), report_file="defects.json"),
+    "gaw_closelook": Tool("Draw shared crops or five oblique hair angles on a reference and candidates.", "gaw", ("closelook",), (
+        Field("reference", "file", "--reference"), Field("candidates", "files", "--candidates"),
+        Field("output", "new_dir", "--out-dir"), Field("marks", "file", "--marks", True),
+        *options("text", "part", "camera", "labels"), *options("bool", "oblique-macros"), *options("int", "cell"),
+    ), json_output=False),
+    "gaw_gate": Tool("Score a candidate against a local GAW gate specification.", "gaw", ("gate",), (
+        Field("model", "file"), Field("spec", "file", "--spec"), Field("output", "new_dir", "--out-dir"),
+    ), (0, 1), report_file="gate-report.json"),
     "gaw_vfx_particles": Tool("Build seeded particle layers from a recipe or preset. Includes an HTML editor, a C# sampler, and optional Unity mesh source and textures.",
                               "vfx", (), (
         Field("preset", "text", "--preset", True), Field("recipe", "file", "--recipe", True),
@@ -289,11 +337,12 @@ TOOLS = {
     "gaw_bake_guide": Tool("Export paint guides and sidecars for preset views or custom name=yaw,pitch views.",
                            "gaw", ("bake", "--step", "guide"), (*BAKE_FOLDER, *BAKE_VIEWS), json_output=False),
     "gaw_bake_register": Tool("Align painted pictures with saved guide views and report their transforms.",
-                              "gaw", ("bake", "--step", "register"), (*BAKE_FOLDER, *BAKE_PAINT), json_output=False),
+                              "gaw", ("bake", "--step", "register"), (*BAKE_FOLDER, *BAKE_PAINT, *BAKE_PARTS, *BAKE_WARP, *options("bool", "no-register")), json_output=False),
     "gaw_bake_paint": Tool("Project registered paint onto the GLB atlas and verify the resulting texture edit.",
                            "gaw", ("bake", "--step", "bake"), (
-        *BAKE_FOLDER, *BAKE_PAINT, *BAKE_MASK, *options("int", "pad", "seam-radius"),
-        *options("number", "gate", "grazing-deg", "grazing-full-deg", "sharp-power"),
+        *BAKE_FOLDER, *BAKE_PAINT, *BAKE_MASK, *BAKE_WARP, *options("int", "pad", "seam-radius"),
+        *options("number", "gate", "grazing-deg", "grazing-full-deg", "sharp-power", "palette-tol"),
+        *options("bool", "palette-guard", "flow-seams"),
         *options("bool", "no-register", "no-seam", "allow-shared", "leak-check"),
     ), report_file="bake-report.json"),
     "gaw_bake_demo": Tool("Run GAW's controlled texture-bake demonstration on a model.",
@@ -381,6 +430,10 @@ def relative_path(value, kind, root):
         raise ValueError("File does not exist")
     if kind in WRITES and (local.is_symlink() or resolved.exists() or not resolved.parent.is_dir()):
         raise ValueError("Output must be a new path in an existing project directory")
+    if kind in WRITES:
+        for ancestor in resolved.parents:
+            if ((ancestor / "FF9.exe").is_file() or (ancestor / "x64/FF9.exe").is_file()) and not resolved.is_relative_to(ancestor / "Modding"):
+                raise ValueError("Output belongs outside the installed game or under Modding")
     return str(resolved)
 
 
@@ -465,6 +518,11 @@ def argv_values(tool, args, root):
                 continue
             raise ValueError(f"Missing required argument: {item.name}")
         value = args[item.name]
+        if item.kind == "files":
+            if not isinstance(value, list) or not value:
+                raise ValueError(f"{item.name} requires a nonempty list of project files")
+            argv.extend([item.flag, *(relative_path(file, "file", root) for file in value)])
+            continue
         if item.kind in {"named_files", "strings", "views"}:
             for entry in repeated_values(item, value, root):
                 argv.extend([item.flag, entry])
@@ -543,9 +601,25 @@ def bake_inputs(tool, arguments, argv, backend, root):
             file_component(image["name"].removesuffix(".png"))
 
 
+def report_path(tool, name, output):
+    if tool.report_file is None:
+        return None
+    if name == "gaw_graft":
+        return output.with_name(output.name + ".graft") / tool.report_file
+    if name == "gaw_strand_paint":
+        return output.with_suffix(tool.report_file)
+    return output / tool.report_file
+
+
 def call_report(tool, name, stdout, output, arguments):
-    if tool.report_file is not None:
-        return json.loads((output / tool.report_file).read_text(encoding="utf-8"))
+    path = report_path(tool, name, output)
+    if path is not None:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if name == "gaw_locks":
+            return {k: v for k, v in data.items() if k not in {"locks", "hair_tris"}}
+        if name in {"gaw_lockkit_cards", "gaw_defects"}:
+            return {k: v for k, v in data.items() if k not in {"strips", "defects"}}
+        return data
     if name == "gaw_bake_register":
         return {"views": {view: json.loads((output / f"{view}-registration.json").read_text(encoding="utf-8"))
                           for view in arguments["paints"]}}
@@ -557,6 +631,29 @@ def call(name, arguments, config):
     if tool is None:
         raise ValueError(f"Unknown tool: {name}")
     argv, outputs = argv_values(tool, arguments, config.root)
+    if name in {"gaw_graft", "gaw_strand_paint"}:
+        expected = report_path(tool, name, Path(outputs["output"]))
+        sibling = expected.parent if name == "gaw_graft" else expected
+        relative_path(sibling.relative_to(config.root).as_posix(),
+                      "new_dir" if name == "gaw_graft" else "new_file", config.root)
+    if name == "gaw_cut_cards":
+        relative_path((Path(arguments["measure_dir"]) / "locks.json").as_posix(), "file", config.root)
+    if name == "gaw_grade_cap":
+        relative_path((Path(arguments["cut_dir"]) / "cut.json").as_posix(), "file", config.root)
+        folder = Path(outputs["output"])
+        folder.mkdir()
+        argv[4] = str(folder / "scalp.png")
+    if name == "gaw_gate":
+        spec_path = Path(relative_path(arguments["spec"], "file", config.root))
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        reference = spec.get("reference")
+        if not isinstance(reference, str) or not reference:
+            raise ValueError("The gate spec needs a reference GLB")
+        ref = (config.root / reference).resolve().relative_to(config.root)
+        relative_path(ref.as_posix(), "file", config.root)
+        if isinstance(spec.get("marks_file"), str):
+            marks = (spec_path.parent / spec["marks_file"]).resolve().relative_to(config.root)
+            relative_path(marks.as_posix(), "file", config.root)
     if name == "gaw_request":
         request_file = Path(argv[0])
         if request_file.name != "request.json":
@@ -588,6 +685,9 @@ def call(name, arguments, config):
         script = {
             "audio": "audio_review.py", "remaster": "audio_remaster.py", "mix": "audio_mix.py",
             "library": "audio_library.py", "session": "audio_session.py",
+            "cards": "lockkit/build_locks.py", "cut_cards": "lockkit/cut_cards.py",
+            "grade_cap": "lockkit/grade_cap.py",
+            "strands": "texkit/strand_paint.py",
             "vfx": "vfx_particles.py", "flipbook": "vfx_flipbook.py", "capture": "vfx_capture_review.py",
         }[tool.backend]
         backend = [sys.executable, "-B", str(SCRIPTS / script)]
@@ -615,10 +715,10 @@ def call(name, arguments, config):
     if status not in tool.statuses:
         raise ValueError((err.strip() or out.strip() or f"Tool exited with code {status}")[-2200:])
     output = Path(outputs["output"]) if "output" in outputs else None
-    if status == 1 and tool.report_file and not (output / tool.report_file).is_file():
+    if status == 1 and tool.report_file and not report_path(tool, name, output).is_file():
         raise ValueError((err.strip() or out.strip() or "The check did not finish")[-2200:])
     report = call_report(tool, name, out, output, arguments)
-    if status == 1 and name in {"gaw_terrain_artifacts", "gaw_deform_check"}:
+    if status == 1 and name in {"gaw_terrain_artifacts", "gaw_deform_check", "gaw_hair_fit", "gaw_gate"}:
         if report.get("pass") is not False:
             raise ValueError((err.strip() or "The check did not finish")[-2200:])
         if name == "gaw_terrain_artifacts" and not (output / "artifacts-overlay.png").is_file():
@@ -633,6 +733,13 @@ def call(name, arguments, config):
     if output is not None and output.is_dir():
         result["artifacts"] = [path.relative_to(config.root).as_posix()
                                for path in sorted(output.rglob("*")) if path.is_file()]
+    elif name == "gaw_graft":
+        reports = report_path(tool, name, output).parent
+        result["artifacts"] = [path.relative_to(config.root).as_posix()
+                               for path in [output, *sorted(reports.rglob("*"))] if path.is_file()]
+    elif name == "gaw_strand_paint":
+        path = report_path(tool, name, output)
+        result["artifacts"] = [output.relative_to(config.root).as_posix(), path.relative_to(config.root).as_posix()]
     elif name == "gaw_terrain_convert" and output.suffix.lower() != ".png":
         result["outputs"]["samples"] = str(height_paths(output)[1])
     return {"content": [{"type": "text", "text": json.dumps(result, allow_nan=False)}],

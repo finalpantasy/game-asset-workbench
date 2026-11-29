@@ -1,6 +1,7 @@
 """Exercise MCP stdio and, with GAW_TEST_BIN set, the native tool behind it."""
 
 import hashlib
+import importlib.util
 import json
 import os
 import runpy
@@ -20,6 +21,7 @@ FIXTURE = TOOLS / "prop_portability/make_fixture.py"
 NATIVE = os.environ.get("GAW_TEST_BIN")
 BLENDER = os.environ.get("GAW_TEST_BLENDER")
 NODE = shutil.which("node")
+HAIR_PYTHON = all(importlib.util.find_spec(name) for name in ("numpy", "PIL", "scipy"))
 
 
 def request(ident, method, **params):
@@ -811,7 +813,7 @@ process.stdout.write(JSON.stringify(effect));
         with TemporaryDirectory() as folder:
             root = Path(folder)
             self.check_protocol(root)
-            self.assertEqual(self.check_tool_schema(root), 57)
+            self.assertEqual(self.check_tool_schema(root), 67)
             (root / "a.glb").touch()
             replies = self.exchange(root, [
                 call(1, "gaw_render", model="a.glb", output="a.png", yaw=10 ** 400),
@@ -1332,6 +1334,122 @@ print('All four layers follow the shared rig')
             self.assertEqual(Path(data[8]["outputs"]["samples"]).name, "reimport.f32")
             self.assertTrue(replies[9]["result"]["isError"])
             self.assertEqual((root / "taken.f32").read_bytes(), b"leave this file alone")
+
+    @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
+    def test_hair_graft_and_macro_reports_preserve_the_rig(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            fixture = runpy.run_path(str(FIXTURE))["model_bytes"]()
+            base = skinned_fixture(fixture)
+            (root / "base.glb").write_bytes(base)
+            (root / "donor.glb").write_bytes(fixture)
+            (root / "gate.json").write_text(json.dumps({
+                "reference": "base.glb", "defects": False,
+                "rules": [{"id": "weights", "check": "deform", "kinds": ["weights"], "floor": 0}],
+            }))
+            replies = self.exchange(root, [
+                call(1, "gaw_graft", model="base.glb", source="donor.glb", part="Crate",
+                     stock="base.glb", output="graft.glb", steps=2),
+                call(2, "gaw_defects", model="graft.glb", ref="base.glb", output="defects",
+                     part="Crate", kinds="winding-flip,strand-direction-conflict", oblique_macros=True),
+                call(3, "gaw_closelook", reference="base.glb", candidates=["graft.glb"],
+                     output="macros", part="Crate", oblique_macros=True, cell=96),
+                call(4, "gaw_gate", model="graft.glb", spec="gate.json", output="gate"),
+                call(5, "gaw_closelook", reference="base.glb", candidates=["../outside.glb"],
+                     output="bad-macros", oblique_macros=True),
+            ], NATIVE, timeout=90)
+            for index in (1, 2, 3, 4):
+                self.assertFalse(replies[index]["result"].get("isError", False), replies[index])
+            graft, defects, macros, gate = (replies[i]["result"]["structuredContent"] for i in range(1, 5))
+            self.assertEqual(graft["report"]["deform_check"], "PASS")
+            self.assertEqual(graft["report"]["clips_preserved"], 1)
+            self.assertEqual((root / "base.glb").read_bytes(), base)
+            self.assertIn("graft.glb.graft/compare.json", graft["artifacts"])
+            self.assertIn("graft.glb.graft/deform/deform.json", graft["artifacts"])
+            self.assertEqual(sum(v["name"].startswith("macro_") for v in defects["report"]["views"]), 5)
+            self.assertIn("macros/closelook.png", macros["artifacts"])
+            self.assertTrue(gate["report"]["pass"])
+            self.assertTrue(replies[5]["result"]["isError"])
+            self.assertFalse((root / "bad-macros").exists())
+
+    @unittest.skipUnless(NATIVE and HAIR_PYTHON, "Set GAW_TEST_BIN and install NumPy, Pillow and SciPy")
+    def test_card_atlas_and_hair_fit_gate_from_packaged_helpers(self):
+        from PIL import Image
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            rows = [{"p": [0, y, 0], "n": [0, 0, 1], "a": [-.2, y, 0], "b": [.2, y, 0]}
+                    for y in (0, .5, 1)]
+            (root / "locks.json").write_text(json.dumps({
+                "gaw_locks": 1, "cell": .05, "locks": [{"id": 0, "rows": rows}],
+            }))
+            (root / "visible.bin").write_bytes(struct.pack("<12f", 0, .2, 0, 0, .5, 0, 0, .8, 0, 2, .5, 0))
+            Image.new("RGBA", (4096, 4096), (181, 127, 57, 255)).save(root / "atlas.png")
+            replies = self.exchange(root, [
+                call(1, "gaw_lockkit_cards", locks="locks.json", atlas="atlas.png", output="cards"),
+                *[call(i, "gaw_hair_fit", model="cards/locks-hd.glb", visible="visible.bin",
+                       output=f"fit-{i}", reach=.05, min_cover=100, sample_step=step)
+                  for i, step in ((2, 1), (3, 2))],
+            ], NATIVE, timeout=90)
+            for index, reply in replies.items():
+                self.assertFalse(reply["result"].get("isError", False), (index, reply))
+            cards, full, sampled = (replies[i]["result"]["structuredContent"] for i in range(1, 4))
+            self.assertEqual(cards["report"]["pointed_tips"], 1)
+            self.assertEqual(cards["report"]["atlas_size"], 4096)
+            self.assertEqual((root / "cards/locks-hd.png").read_bytes(), (root / "atlas.png").read_bytes())
+            model = (root / "cards/locks-hd.glb").read_bytes()
+            json_size = struct.unpack_from("<I", model, 12)[0]
+            glb = json.loads(model[20:20 + json_size])
+            uvs = glb["accessors"][2]
+            view = glb["bufferViews"][uvs["bufferView"]]
+            coords = list(struct.iter_unpack("<2f", model[28 + json_size + view["byteOffset"]:
+                                                          28 + json_size + view["byteOffset"] + view["byteLength"]]))
+            self.assertEqual(coords[:2], [(0, 0), (1, 0)])
+            self.assertEqual(coords[-1], (.5, 1))
+            self.assertEqual(sum(v == 1 for _, v in coords), 1)
+            self.assertEqual((full["exit_code"], full["report"]["coverage_pct"]), (1, 75))
+            self.assertEqual(full["report"]["worst_misses"][0]["source_sample"], 3)
+            self.assertEqual((sampled["exit_code"], sampled["report"]["coverage_pct"]), (0, 100))
+            self.assertEqual(sampled["report"]["probe_area_outside_pct"], full["report"]["probe_area_outside_pct"])
+            self.assertIn("fit-2/hair-fit.png", full["artifacts"])
+
+    @unittest.skipUnless(NATIVE and HAIR_PYTHON, "Set GAW_TEST_BIN and install NumPy, Pillow and SciPy")
+    def test_local_warp_and_palette_guard_in_a_packaged_bake(self):
+        from PIL import Image
+        import numpy as np
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "crate.glb").write_bytes(runpy.run_path(str(FIXTURE))["model_bytes"]())
+            reply = self.exchange(root, [
+                call(1, "gaw_bake_guide", model="crate.glb", output="guide", size=256, views=["front"]),
+            ], NATIVE)[1]["result"]
+            self.assertFalse(reply.get("isError", False), reply)
+            guide = np.array(Image.open(root / "guide/front-guide.png").convert("RGBA"))
+            mask = np.any(np.asarray(Image.open(root / "guide/front-ids.png").convert("RGB")), axis=2)
+            guide[105:145, 105:145] = [0, 255, 0, 255]
+            painted = np.zeros_like(guide)
+            moved = np.zeros(mask.shape, np.uint8)
+            for y in range(len(mask)):
+                shift = max(0, (y - 45) // 20)
+                painted[y, shift:] = guide[y, :mask.shape[1] - shift]
+                moved[y, shift:] = mask[y, :mask.shape[1] - shift] * 255
+            Image.fromarray(painted).save(root / "painted.png")
+            Image.fromarray(moved).save(root / "paint-mask.png")
+            reply = self.exchange(root, [
+                call(2, "gaw_bake_paint", model="crate.glb", output="bake", view_dir="guide",
+                     paints={"front": "painted.png"}, paint_masks={"front": "paint-mask.png"},
+                     mask_meshes=["Crate"], no_register=True, local_warp=True, warp_max=14,
+                     palette_guard=True, palette_tol=8, flow_seams=True),
+            ], NATIVE, timeout=60)[2]["result"]
+            self.assertFalse(reply.get("isError", False), reply)
+            result = reply["structuredContent"]
+            view = result["report"]["views"][0]
+            self.assertTrue(view["local_warp"]["applied"], view["local_warp"])
+            self.assertGreater(view["local_warp"]["iou_after"], view["local_warp"]["iou_before"])
+            self.assertGreater(view["palette_samples_with_rejected_taps"], 0)
+            self.assertEqual(result["verification"]["alpha_changed"], 0)
+            self.assertEqual(result["verification"]["texels_changed_outside_mask"], 0)
 
     @unittest.skipUnless(NATIVE, "Set GAW_TEST_BIN to a built gaw executable")
     def test_bake_workflow_keeps_reports_and_project_safe_output_names(self):

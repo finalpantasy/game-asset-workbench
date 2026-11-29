@@ -68,6 +68,18 @@ The `stand` thigh and knee, within 4 influences: yes for the knee and most of th
 The repair only sees frames of the clips. A pose outside them is not tested. Two limits seen: it cannot fix a crossing between two layers by itself (a pull toward the crossing partner raised volume loss past the limit and was dropped), and the transfer row's intersect is about the collar and shoulder, where stock's spine weight reaches higher than Corvin's neck.
 
 
+## graft
+
+```text
+gaw graft BASE.glb --part hair --from DONOR.glb --out OUT.glb
+```
+
+Align the donor to the base in bind space and select it with `--from-mesh` if the file contains several meshes. A rigid sculpt's node transform is baked into its positions, and the donor's material and texture travel with it. For embedded stock hair, `--locks` selects the exact faces to remove.
+
+The replaced surface supplies uniform weights for a rigid part or interpolated weights from the nearest triangle for a flexible one. Use `--stock` to source weights from an original model with the same bind rig while keeping the base's other meshes, atlases, clips, overlays, and blink boxes.
+
+The native compare and deform-check reports go in `OUT.glb.graft`. Both use the base as the reference, even when stock supplies the weights. A base with no clips gets a rest sample. A failed deformation check returns status 1 and keeps the candidate for review.
+
 ## deform-check
 
 Poses every clip (idle, walk, run, turn_l, turn_r) at 12 fixed steps and measures, against the model's own rest pose:
@@ -83,6 +95,8 @@ Poses every clip (idle, walk, run, turn_l, turn_r) at 12 fixed steps and measure
 Stretch and squash are measured on the whole surface and on each body region; the worst scope is the kind's value, and the kind passes only if every scope passes (a bad forearm is a small share of the whole body and would hide otherwise). An edge only counts if it changed by at least 0.6 percent of the model's height, which keeps remesh slivers from counting.
 
 Output in `--out-dir`: `deform.json`, one `sheet-<kind>.png` per kind (numbered markers on posed close-ups, red triangle outline, whole-body inset, caption with bone, clip and time), printed PASS or FAIL per kind. Exit code 1 on FAIL.
+
+Use `--rest` to check a skinned model whose clips are unavailable. The report marks the single rest sample.
 
 `deform.json`: `verdict`, `measures[]` (value, reference value, limit and the rule that set it, `worst[]` with mesh, triangle, bone, clip, time, position and the reference's value at the same place and frame), `limits`, and `summary[]` shaped like `defects.json`'s so a gate can read it.
 

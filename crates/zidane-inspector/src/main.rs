@@ -19,6 +19,7 @@ mod defectscmd;
 mod gatecmd;
 mod cutpair;
 mod closelookcmd;
+mod macrocams;
 mod shipcmd;
 mod requestcmd;
 mod viewscmd;
@@ -26,8 +27,10 @@ mod boundarycmd;
 mod fbxcmd;
 mod weightscmd;
 mod deformcmd;
+mod graftcmd;
 mod rkdeform;
 mod lockscmd;
+mod hairfitcmd;
 mod lrview;
 mod terraincmd;
 mod charrefs;
@@ -147,6 +150,11 @@ const USAGE: &str = "gaw (Game Asset Workbench, formerly zidane-inspector): open
       and refuses a bad scale. bake: the same plus --mask-part torso,arm --mask-mesh NAME
       --mask-png SHEET=mask.png --gate N --pad N --no-seam --leak-check writes the baked model,
       atlases, change maps, sheets, bake-report.json and FINAL-VERIFICATION.json. demo: self-test.
+      --local-warp [--paint-mask NAME=MASK.png] [--warp-max PX] aligns the local silhouette
+      after similarity registration. Paint alpha or a uniform painted background can supply the mask.
+      --palette-guard [--palette-tol LAB] rejects out-of-palette paint and adds depth-aware checks.
+      Missed texels are refilled along the 3D strand flow inside the selected UV island.
+      --flow-seams feathers matching UV seams along the strand flow during a guarded bake.
   gaw roundtrip [file.glb] --out copy.glb
       Verifies the rebuilt file byte for byte, then saves it at a new output path.
   gaw contact-sheet DIR --out-dir NEW [--flat] [--yaw DEG] [--json]
@@ -265,7 +273,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ ("shells" | "strap-sweep" | "strap-rebuild" | "strap-check" | "line-repaint" | "boundary-check" | "paint-fix")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "project") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "bake") => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ ("hair" | "locks" | "lrview")) => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("hair" | "locks" | "hair-fit" | "lrview")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "judge") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "defects") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("gate" | "closelook")) => (c.to_owned(), all[1..].to_vec()),
@@ -273,7 +281,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ "requests") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "views") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "fbx") => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ ("weights" | "deform-check" | "deform" | "sculpt")) => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("weights" | "deform-check" | "deform" | "sculpt" | "graft")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("smrpg" | "ffix" | "inventory" | "contact-sheet" | "textures" | "clips" | "sprite-sheet" | "sprite-frames")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("terrain" | "character-references" | "character-scene" | "character-layer-check" | "scene-patch")) => (c.to_owned(), all[1..].to_vec()),
         // A word that is not a file is a mistyped command: say so instead of opening the window.
@@ -294,8 +302,10 @@ fn main() -> std::process::ExitCode {
         println!("{}", fbxcmd::FBX_USAGE);
         println!("{}", weightscmd::WEIGHTS_USAGE);
         println!("{}", deformcmd::DEFORM_USAGE);
+        println!("{}", graftcmd::GRAFT_USAGE);
         println!("{}", rkdeform::RKDEFORM_USAGE);
         println!("{}", lockscmd::LOCKS_USAGE);
+        println!("{}", hairfitcmd::USAGE);
         println!("{}", lrview::LRVIEW_USAGE);
         println!("{}", terraincmd::TERRAIN_USAGE);
         println!("{}", charrefs::USAGE);
@@ -354,7 +364,15 @@ fn main() -> std::process::ExitCode {
         "weights" => weightscmd::weights_cmd(&args),
         "deform-check" => deformcmd::deform_cmd(&args),
         "deform" => rkdeform::rkdeform_cmd(&args),
+        "graft" => match graftcmd::run(&args) {
+            Ok(code) => return std::process::ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         "locks" => lockscmd::locks_cmd(&args),
+        "hair-fit" => match hairfitcmd::run(&args) {
+            Ok(code) => return std::process::ExitCode::from(code),
+            Err(error) => Err(error),
+        },
         "lrview" => lrview::lrview_cmd(&args),
         "terrain" => terraincmd::terrain_cmd(&args),
         "character-references" => charrefs::run(&args),
@@ -393,7 +411,10 @@ fn main() -> std::process::ExitCode {
             println!("{}", fbxcmd::FBX_USAGE);
             println!("{}", weightscmd::WEIGHTS_USAGE);
             println!("{}", deformcmd::DEFORM_USAGE);
+        println!("{}", graftcmd::GRAFT_USAGE);
         println!("{}", rkdeform::RKDEFORM_USAGE);
+            println!("{}", lockscmd::LOCKS_USAGE);
+        println!("{}", hairfitcmd::USAGE);
             println!("{}", lrview::LRVIEW_USAGE);
             println!("{}", terraincmd::TERRAIN_USAGE);
             println!("{}", charrefs::USAGE);

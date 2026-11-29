@@ -45,6 +45,7 @@ pub mod deform;
 pub mod adopt;
 pub mod repair;
 pub mod blink;
+pub mod graft;
 pub mod terrain;
 
 pub use model::Model;

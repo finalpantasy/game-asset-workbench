@@ -17,6 +17,7 @@ own stock medians, so the cap takes exactly the cards' move. Texels outside the 
 import json
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -51,12 +52,13 @@ def island_mask(UV, T, size):
     if ISLANDS != "all":
         order = order[:1]
     out = []
+    width, height = size
     for isl in order:
-        m = Image.new("L", (size, size))
+        m = Image.new("L", size)
         d = ImageDraw.Draw(m)
         pick = np.where(lab == isl)[0]
         for t in pick:
-            d.polygon([(UV[v, 0] * size, UV[v, 1] * size) for v in T[t]], fill=1)
+            d.polygon([(UV[v, 0] * width, UV[v, 1] * height) for v in T[t]], fill=1)
         out.append((nd.binary_dilation(np.array(m) > 0, iterations=DILATE_ISLAND), len(pick)))
     return out  # largest island first
 
@@ -68,7 +70,16 @@ def smooth(x, a, b):
 
 def main():
     glb, stock_png, hd_png, cut_dir, out_png = sys.argv[1:6]
-    for kv in sys.argv[6:]:
+    out_png = Path(out_png)
+    mask_png = out_png.with_name(out_png.stem + "-mask.png")
+    cap_report = out_png.with_name(out_png.stem + "-cap.json")
+    if out_png.suffix.lower() != ".png" or any(p.exists() or p.is_symlink() for p in (out_png, mask_png, cap_report)):
+        raise SystemExit("Choose a new .png output path for the cap, mask and report")
+    options = sys.argv[6:]
+    if "--strand-mask" in options:
+        globals()["ISLANDS"] = "all"
+        options = [x for x in options if x != "--strand-mask"]
+    for kv in options:
         k, v = kv.split("=", 1)
         assert k in globals() and k.isupper(), f"unknown parameter {k}"
         globals()[k] = v if isinstance(globals()[k], str) else type(globals()[k])(float(v))
@@ -87,9 +98,11 @@ def main():
     UV = g.accessor(j, b, pr["attributes"]["TEXCOORD_0"]).astype(float)
     T = g.accessor(j, b, pr["indices"]).reshape(-1, 3)
 
-    stock = np.asarray(Image.open(stock_png).convert("RGB"), float) / 255
-    n = stock.shape[0]
-    isl = island_mask(UV, T, n)
+    with Image.open(stock_png) as image:
+        stock = np.asarray(image.convert("RGB"), float) / 255
+        isl = island_mask(UV, T, image.size)
+    if not isl:
+        raise SystemExit("The head mesh needs at least one UV triangle")
     lab = pl.srgb_to_lab(stock)
     h = np.degrees(np.arctan2(lab[..., 2], lab[..., 1]))
     hairy = smooth(h, HUE_LO, HUE_HI) * smooth(lab[..., 0], L_HI, L_LO)
@@ -107,24 +120,25 @@ def main():
     sz = nd.sum(core, cl, range(1, k + 1))
     keep = np.isin(cl, 1 + np.where(sz >= MIN_REGION)[0])
     w = nd.gaussian_filter(w * nd.binary_dilation(keep, iterations=GROW), BLUR)
-    Image.fromarray((np.clip(w, 0, 1) * 255 + 0.5).astype(np.uint8), "L").save(out_png.replace(".png", "-mask.png"))  # for strand_paint.py
-
     Image.MAX_IMAGE_PIXELS = None
-    hd = Image.open(hd_png)
-    rgba = np.asarray(hd.convert("RGBA")).copy()
-    N = hd.size[0]
-    wN = np.asarray(Image.fromarray(w.astype(np.float32), "F").resize((N, N), Image.BILINEAR))
+    with Image.open(hd_png) as hd:
+        rgba = np.asarray(hd.convert("RGBA")).copy()
+        wN = np.asarray(Image.fromarray(w.astype(np.float32), "F").resize(hd.size, Image.BILINEAR))
     sel = wN > 1e-3
     px = rgba[sel][:, :3].astype(float) / 255
     gr, _ = pl.grade(px, ref)
     ww = wN[sel][:, None]
     rgba[sel, :3] = np.clip((px * (1 - ww) + gr * ww) * 255 + 0.5, 0, 255).astype(np.uint8)
-    Image.fromarray(rgba, "RGBA").save(out_png)
     rep = {"mesh": MESH, "island_tris": int(ntri), "whole_islands": whole, "regions_kept": [int(s) for s in sz if s >= MIN_REGION],
            "dropped_texels": int(sum(s for s in sz if s < MIN_REGION)), "stock_texels_over_half": int((w > 0.5).sum()),
            "changed_share": round(float(sel.mean()), 4), "ref_hue": round(hue, 2), "ref_chroma": round(chroma, 2),
            "params": {k: globals()[k] for k in ("ISLANDS", "HUE_LO", "HUE_HI", "L_HI", "L_LO", "MIN_REGION", "GROW", "BLUR")}}
-    json.dump(rep, open(out_png.replace(".png", "-cap.json"), "w"), indent=1)
+    with mask_png.open("xb") as file:
+        Image.fromarray((np.clip(w, 0, 1) * 255 + 0.5).astype(np.uint8), "L").save(file, format="PNG")
+    with out_png.open("xb") as file:
+        Image.fromarray(rgba, "RGBA").save(file, format="PNG")
+    with cap_report.open("x", encoding="utf-8") as file:
+        json.dump(rep, file, indent=1)
     print(json.dumps(rep))
 
 

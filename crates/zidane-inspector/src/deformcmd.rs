@@ -11,7 +11,7 @@ use wb_core::deform::{self, check_weights, FrameDesc, Limits, Measured, Prep, Po
 use wb_core::render::{self, Camera, Filter};
 use wb_core::{font, image_textures, Model, Texture};
 
-pub const DEFORM_USAGE: &str = "  gaw deform-check FILE.glb --out-dir NEW_DIR [--ref REF.glb] [--clips all|a,b] [--steps N] [--top N] [--size PX] [--all-meshes]
+pub const DEFORM_USAGE: &str = "  gaw deform-check FILE.glb --out-dir NEW_DIR [--ref REF.glb] [--clips all|a,b] [--steps N] [--top N] [--size PX] [--all-meshes] [--rest]
       Poses FILE through each clip at N fixed steps (default 12 per clip, clips default all) and measures,
       against the model's own rest pose: edge stretch and squash (share of the surface whose edges grew
       past 1.5x or shrank below 0.5x: candy-wrapper twists), volume loss at joints (cone volume of the
@@ -26,6 +26,7 @@ pub const DEFORM_USAGE: &str = "  gaw deform-check FILE.glb --out-dir NEW_DIR [-
       OUT/sheet-stretch|squash|volume|intersect|weights.png: the worst places as numbered markers on
       posed close-ups with a small whole-body inset. Prints PASS or FAIL per measure and exits 1 on FAIL.
       --top N       worst places per measure (default 6)    --size PX   panel size (default 360)
+      --rest       inspect the rest pose and skin weights only
       --all-meshes  also check the battle_model* overlay meshes (skipped by default)";
 
 fn parse(a: &[String]) -> (Vec<String>, Vec<(String, String)>, Vec<String>) {
@@ -164,17 +165,26 @@ pub fn deform_cmd(args: &Args) -> Result<(), String> {
     }
     let src = PoseSource { model: &model, borrowed: refm.as_ref() };
     let names = src.clip_names();
-    if names.is_empty() {
+    let rest = flags.iter().any(|f| f == "--rest");
+    if names.is_empty() && !rest {
         return Err("neither the file nor --ref has a clip to pose it with".into());
     }
     let wanted: Vec<String> = match get("--clips") {
         None | Some("all") => Vec::new(),
         Some(s) => s.split(',').map(|x| x.trim().to_owned()).filter(|x| !x.is_empty()).collect(),
     };
-    let frames = deform::frames_for(&names, &wanted, steps)?;
-    let borrowed_clips = model.rig.as_ref().map(|r| r.clips.is_empty()).unwrap_or(true);
+    let frames = if rest {
+        vec![FrameDesc { clip: "rest".into(), frac: 0.0, step: 0, rest: true }]
+    } else {
+        deform::frames_for(&names, &wanted, steps)?
+    };
+    let borrowed_clips = !rest && model.rig.as_ref().map(|r| r.clips.is_empty()).unwrap_or(true);
 
-    println!("deform-check {}: {} frames ({} clip(s) x {steps} steps){}", file.display(), frames.len(), names.len().min(if wanted.is_empty() { usize::MAX } else { wanted.len() }), if borrowed_clips { ", clips borrowed from --ref" } else { "" });
+    if rest {
+        println!("deform-check {}: rest pose", file.display());
+    } else {
+        println!("deform-check {}: {} frames ({} clip(s) x {steps} steps){}", file.display(), frames.len(), names.len().min(if wanted.is_empty() { usize::MAX } else { wanted.len() }), if borrowed_clips { ", clips borrowed from --ref" } else { "" });
+    }
     let t0 = std::time::Instant::now();
     let m = deform::measure(&model, &prep, &src, &frames, &limits);
     let rsrc = refm.as_ref().map(|r| PoseSource { model: r, borrowed: None });
@@ -449,7 +459,7 @@ pub fn deform_cmd(args: &Args) -> Result<(), String> {
         "gaw_deform_check": 1,
         "file": file.display().to_string(), "reference": ref_path.as_ref().map(|p| p.display().to_string()),
         "verdict": if pass { "PASS" } else { "FAIL" }, "pass": pass,
-        "frames": {"clips": names, "steps_per_clip": steps, "count": frames.len(), "posed": posed, "borrowed_clips_from_reference": borrowed_clips, "list": frames.iter().map(|f| json!({"clip": f.clip, "step": f.step, "time": src.seconds(f)})).collect::<Vec<_>>()},
+        "frames": {"clips": if rest { vec![] } else { names }, "steps_per_clip": if rest { 0 } else { steps }, "count": frames.len(), "posed": posed, "rest_only": rest, "borrowed_clips_from_reference": borrowed_clips, "list": frames.iter().map(|f| json!({"clip": f.clip, "step": f.step, "time": src.seconds(f)})).collect::<Vec<_>>()},
         "meshes_checked": model.meshes.iter().filter(|m| all_meshes || !m.name.starts_with("battle_model")).map(|m| m.name.clone()).collect::<Vec<_>>(),
         "triangles_checked": prep.tris.len(),
         "limits": {"stretch_edge_ratio": limits.stretch_edge, "squash_edge_ratio": limits.squash_edge, "absolute": {"stretch_area_pct": limits.stretch_area_pct, "squash_area_pct": limits.squash_area_pct, "volume_loss_pct": limits.volume_loss_pct, "intersect_area_pct": limits.intersect_area_pct, "weight_vertices": 0}, "with_reference": {"max_x": limits.max_x, "floors": {"region": limits.floor_region_pct, "stretch": limits.floor_stretch_area_pct, "squash": limits.floor_squash_area_pct, "volume": limits.floor_volume_loss_pct, "intersect": limits.floor_intersect_area_pct}}},
