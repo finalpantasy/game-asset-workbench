@@ -2,6 +2,8 @@
 
 **A workspace for creating and remastering game models, textures, effects, and audio. AI assistants use the same tools through MCP and the command line.**
 
+**[Download the Windows x64 preview](https://github.com/finalpantasy/game-asset-workbench/releases)** · [Install on Windows](#install-on-windows) · [AI assistant guide](#using-it-with-an-ai-assistant)
+
 Compare two versions of a model, find every pixel and vertex that changed, unwrap it onto a clean sewing-pattern UV layout, and check an HD retexture before it goes near the game. Every tool runs from the command line and writes plain files and JSON, so an AI assistant can drive it, read the results and fix its own mistakes. People get a native egui/wgpu window for the same tools, including a page for marking what is wrong so the AI knows where to look.
 
 Today it is built and tested on Final Fantasy IX character GLB exports. The GLB, UV, render and texture code has nothing FF9-specific in it, and the goal is every kind of asset in any game: characters, props and scenes.
