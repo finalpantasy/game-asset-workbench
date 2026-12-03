@@ -269,3 +269,79 @@ fn pictures_are_north_up() {
     let (top, bottom) = land_halves(&artifacts::overlay(&f, &r, 2));
     assert!(top > bottom, "artifacts overlay is not north-up: top {top}, bottom {bottom}");
 }
+
+/// A level-camera landscape: sky gradient above row `hz`, textured ground below. Ground at angle
+/// `t` below the horizon (share of the height) sits at distance ~1/t; `fog` is the share of sky
+/// color mixed in per unit of 1/(100 t), capped at 1. `lit` and `shadow` are the ground colors.
+fn scene(w: u32, h: u32, hz: u32, fog: f64, lit: [f64; 3], shadow: [f64; 3], seed: u64) -> image::RgbImage {
+    let mut rng = super::field::Rng::new(seed);
+    let sky = [196.0, 170.0, 190.0];
+    image::RgbImage::from_fn(w, h, |x, y| {
+        let v = if y < hz {
+            let t = y as f64 / hz as f64;
+            [120.0 + 76.0 * t, 110.0 + 60.0 * t, 170.0 + 20.0 * t]
+        } else {
+            let t = ((y - hz) as f64 + 0.5) / h as f64;
+            // Patchy fields: lit or shadowed blocks whose size shrinks toward the horizon.
+            let cell = (400.0 * t).max(1.0);
+            let k = ((x as f64 / cell).floor() as i64).wrapping_mul(73_856_093) ^ ((y as f64 / cell).floor() as i64).wrapping_mul(19_349_663);
+            let lit_patch = (k.rem_euclid(97)) < 55;
+            let base = if lit_patch { lit } else { shadow };
+            let n = 1.0 + 0.08 * rng.normal();
+            let mix = (fog / (100.0 * t)).min(1.0);
+            [0, 1, 2].map(|c| base[c] * n * (1.0 - mix) + sky[c] * mix)
+        };
+        image::Rgb(v.map(|c| c.clamp(0.0, 255.0) as u8))
+    })
+}
+
+#[test]
+fn look_finds_the_horizon_of_a_level_scene() {
+    let img = scene(800, 450, 270, 0.0, [150.0, 120.0, 70.0], [60.0, 70.0, 95.0], 1);
+    let k = super::look::analyze(&img, &Default::default()).unwrap();
+    assert!((k.horizon - 0.6).abs() < 0.02, "horizon {}", k.horizon);
+    assert_eq!(k.bands.len(), 5);
+}
+
+#[test]
+fn look_haze_ratio_drops_with_fog() {
+    let clear = scene(800, 450, 200, 0.0, [150.0, 120.0, 70.0], [60.0, 70.0, 95.0], 2);
+    let foggy = scene(800, 450, 200, 1.2, [150.0, 120.0, 70.0], [60.0, 70.0, 95.0], 2);
+    let o = super::look::Opts { horizon: Some(200.0 / 450.0), ..Default::default() };
+    let kc = super::look::analyze(&clear, &o).unwrap();
+    let kf = super::look::analyze(&foggy, &o).unwrap();
+    let (hc, hf) = (kc.haze.unwrap(), kf.haze.unwrap());
+    assert!(hc > 0.7, "clear haze {hc}");
+    assert!(hf < 0.35, "foggy haze {hf}");
+}
+
+#[test]
+fn look_split_is_warm_over_cool() {
+    let warm = scene(800, 450, 200, 0.0, [205.0, 150.0, 80.0], [55.0, 65.0, 110.0], 3);
+    let flat = scene(800, 450, 200, 0.0, [150.0, 150.0, 150.0], [70.0, 70.0, 70.0], 3);
+    let o = super::look::Opts { horizon: Some(200.0 / 450.0), ..Default::default() };
+    let sw = super::look::analyze(&warm, &o).unwrap().split.unwrap();
+    let sf = super::look::analyze(&flat, &o).unwrap().split.unwrap();
+    assert!(sw > 20.0, "warm split {sw}");
+    assert!(sf.abs() < 3.0, "gray split {sf}");
+}
+
+#[test]
+fn look_refuses_tiny_images_and_reports_missing_ground() {
+    let tiny = image::RgbImage::new(40, 40);
+    assert!(super::look::analyze(&tiny, &Default::default()).is_err());
+    let img = scene(800, 450, 420, 0.0, [150.0, 120.0, 70.0], [60.0, 70.0, 95.0], 4);
+    let o = super::look::Opts { horizon: Some(420.0 / 450.0), ..Default::default() };
+    let k = super::look::analyze(&img, &o).unwrap();
+    assert!(k.haze.is_none());
+    assert!(!k.notes.is_empty());
+}
+
+#[test]
+fn look_keeps_near_bands_on_small_images() {
+    // A 386 x 172 panel: the 1-2% band rounds to one row and must still count.
+    let img = scene(386, 172, 73, 0.0, [150.0, 120.0, 70.0], [60.0, 70.0, 95.0], 5);
+    let k = super::look::analyze(&img, &super::look::Opts { horizon: Some(73.0 / 172.0), ..Default::default() }).unwrap();
+    assert!(k.bands.len() >= 4, "{} bands", k.bands.len());
+    assert!(k.haze.is_some());
+}

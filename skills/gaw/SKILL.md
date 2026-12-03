@@ -1,6 +1,6 @@
 ---
 name: gaw
-description: Use when working on a 3D game asset (character GLB, UVs, textures, hair, straps) with the Game Asset Workbench program `gaw`, or when the user says "Mark & fix request", "Look at workbench request", "compare against stock", "judge", "sewing pattern UVs", "ship textures", "blink boxes", or names any gaw command. Also for heightfield terrain (erosion, procedural-tell checks, sections, hillshade plans).
+description: Use when working on a 3D game asset (character GLB, UVs, textures, hair, straps) with the Game Asset Workbench program `gaw`, or when the user says "Mark & fix request", "Look at workbench request", "compare against stock", "judge", "sewing pattern UVs", "ship textures", "blink boxes", or names any gaw command. Also for heightfield terrain (erosion, procedural-tell checks, sections, hillshade plans) and for measuring haze and light in landscape captures.
 ---
 
 # gaw: Game Asset Workbench
@@ -72,6 +72,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Count pinched skin and folded (inside-out) triangles in every clip, stock and candidate side by side, with the worst triangles by mesh and joint; rigkit-based | `deform STOCK.glb CAND.glb [--json] [--render-dir NEW]` | `references/weights.md` (deform section) |
 | Erode a heightfield (droplets, then talus) with a mask that keeps placed features unchanged; get deposition and flow maps | `gaw terrain erode IN.hf.json --out-dir NEW [--mask M]` | `references/terrain.md` |
 | Gate a heightfield for procedural tells (periodic bumps, long straight ridges or gullies, an even beach or shallows band, relief made at one size) | `gaw terrain artifacts IN.hf.json --out-dir NEW` | `references/terrain.md` |
+| Measure haze and the warm-light, cool-shadow split in a landscape frame or photo, against a reference image | `gaw terrain look CAPTURE --out-dir NEW --reference REF` | `references/terrain.md` |
 | Check a landform along a line (crown, swale, valley, grade) or draw a hillshade plan with contours and overlays | `gaw terrain section`, `gaw terrain shade` (also `synth`, `convert`) | `references/terrain.md` |
 | Browse and retexture a local Super Mario RPG catalog or operate it from an AI client | `smrpg` | `references/smrpg.md` |
 

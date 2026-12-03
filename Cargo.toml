@@ -16,7 +16,7 @@ publish = false
 
 [workspace.dependencies]
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 # Dependencies build optimized even in debug, so the viewer stays usable.
 [profile.dev.package."*"]

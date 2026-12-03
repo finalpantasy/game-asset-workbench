@@ -11,6 +11,7 @@ pub mod draw;
 pub mod erode;
 pub mod fft;
 pub mod field;
+pub mod look;
 pub mod section;
 pub mod synth;
 #[cfg(test)]
