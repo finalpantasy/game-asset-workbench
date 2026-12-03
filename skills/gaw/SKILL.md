@@ -71,7 +71,7 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Profile music bandwidth and verify timing after restoration | `tools/audio_remaster.py` | `../../docs/audio-review.md` |
 | Count pinched skin and folded (inside-out) triangles in every clip, stock and candidate side by side, with the worst triangles by mesh and joint; rigkit-based | `deform STOCK.glb CAND.glb [--json] [--render-dir NEW]` | `references/weights.md` (deform section) |
 | Erode a heightfield (droplets, then talus) with a mask that keeps placed features unchanged; get deposition and flow maps | `gaw terrain erode IN.hf.json --out-dir NEW [--mask M]` | `references/terrain.md` |
-| Gate a heightfield for procedural tells (periodic bumps, long straight ridges or gullies, an even beach or shallows band) | `gaw terrain artifacts IN.hf.json --out-dir NEW` | `references/terrain.md` |
+| Gate a heightfield for procedural tells (periodic bumps, long straight ridges or gullies, an even beach or shallows band, relief made at one size) | `gaw terrain artifacts IN.hf.json --out-dir NEW` | `references/terrain.md` |
 | Check a landform along a line (crown, swale, valley, grade) or draw a hillshade plan with contours and overlays | `gaw terrain section`, `gaw terrain shade` (also `synth`, `convert`) | `references/terrain.md` |
 | Browse and retexture a local Super Mario RPG catalog or operate it from an AI client | `smrpg` | `references/smrpg.md` |
 
