@@ -142,6 +142,50 @@ fn artifacts_pass_an_eroded_multiscale_island() {
     assert!(r.lines_pass, "lines: {:?}", r.lines.first());
     assert!(c.pass, "coast: beach even share {:.2}, shallow even share {:.2}", c.share_even_beach, c.share_even_shallow);
     assert!(c.segments.len() >= 4, "too few coast segments checked: {}", c.segments.len());
+    let s = &r.scale;
+    assert!(s.skipped.is_none() && s.pass(), "scale: peak {:.2}x at {:.0} m, slope {:.2}", s.peak_ratio, s.peak_wavelength_m, s.slope);
+}
+
+#[test]
+fn scale_check_fails_single_octave_ridged_noise() {
+    for seed in [1, 2, 3] {
+        let f = synth::make("ridged", 256, 256, 30.0, seed).unwrap();
+        let r = artifacts::analyze(&f, &AOpts::default()).unwrap();
+        let s = &r.scale;
+        assert!(!s.pass(), "seed {seed}: ridged noise passed: peak {:.2}x, slope {:.2}", s.peak_ratio, s.slope);
+        assert!(!r.pass());
+    }
+}
+
+#[test]
+fn scale_check_passes_multiscale_noise() {
+    for seed in [1, 2, 3] {
+        let f = synth::make("noise", 256, 256, 30.0, seed).unwrap();
+        let s = artifacts::analyze(&f, &AOpts::default()).unwrap().scale;
+        assert!(s.pass(), "seed {seed}: peak {:.2}x at {:.0} m, slope {:.2}", s.peak_ratio, s.peak_wavelength_m, s.slope);
+        // synth noise is a power law with slope 3.6.
+        assert!((s.slope - 3.6).abs() < 0.4, "seed {seed}: measured slope {:.2}, made with 3.6", s.slope);
+        assert!(s.peak_ratio < 1.4, "seed {seed}: a pure power law has no peak, got {:.2}x", s.peak_ratio);
+    }
+}
+
+#[test]
+fn scale_check_reports_the_band_of_a_single_scale() {
+    let f = synth::make("ridged", 256, 256, 10.0, 4).unwrap();
+    let s = artifacts::analyze(&f, &AOpts::default()).unwrap().scale;
+    // Ridged noise folds its 16-cell band, so the peak sits at 16 cells or half of it (one harmonic).
+    let wl = s.peak_wavelength_m;
+    assert!((60.0..=230.0).contains(&wl), "peak at {wl:.0} m; the noise was made at 160 m");
+}
+
+#[test]
+fn scale_check_skips_small_or_flat_fields() {
+    let small = synth::make("noise", 48, 48, 4.0, 1).unwrap();
+    assert!(artifacts::analyze(&small, &AOpts::default()).unwrap().scale.skipped.is_some());
+    let mut flat = synth::make("noise", 128, 128, 4.0, 1).unwrap();
+    flat.h.iter_mut().enumerate().for_each(|(k, v)| *v = 12.0 + 0.002 * (k % 128) as f32 + 0.01 * *v / 20.0);
+    let s = artifacts::analyze(&flat, &AOpts::default()).unwrap().scale;
+    assert!(s.skipped.is_some(), "near-flat tilted field was judged: rms {:.3}", s.relief_rms_m);
 }
 
 #[test]
