@@ -113,7 +113,7 @@ pub fn views_cmd(args: &Args) -> Result<(), String> {
                 Ok(path)
             }).collect::<Result<Vec<_>, String>>()?;
             let model = Model::open(Path::new(glb))?;
-            let textures = wb_core::model_textures(&model);
+            let textures = wb_core::image_textures(&model);
             let rest: Vec<Vec<_>> = model.meshes.iter().map(|m| m.pos.clone()).collect();
             std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
             for (v, path) in pick.into_iter().zip(outputs) {

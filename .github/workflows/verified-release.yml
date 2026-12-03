@@ -50,7 +50,7 @@ jobs:
       - name: Verify native tests and paint commands
         run: |
           cargo test --release --locked -p wb-core --lib
-          cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage --test save_safety
+          cargo test --release --locked -p zidane-inspector --bin gaw --test texture_mask --test texture_cli --test skill_coverage --test save_safety --test shot_cli
 
       - name: Package
         id: package
@@ -83,7 +83,7 @@ jobs:
           helpers.extend(Path("tools/vendor").glob("ucs-*"))
           helpers.extend(sorted(Path("tools/vendor/jsfx").iterdir()))
           helpers.extend(sorted(Path("tools/projectconverter").iterdir()))
-          for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit"):
+          for folder in ("lockkit", "pathkit", "prop_portability", "smrpg", "texkit", "lens", "texture_review"):
               helpers.extend(
                   path for path in sorted((Path("tools") / folder).iterdir())
                   if path.suffix in {".py", ".ps1", ".md"} and not path.name.startswith("test_")
@@ -128,6 +128,8 @@ jobs:
           bundle=$(cygpath -m "$(mktemp -d)")
           python -m zipfile -e "$ZIP" "$bundle"
           python -m pip install numpy pillow scipy
+          GAW_TEST_BIN="$bundle/gaw.exe" python -B tools/lens/tests/test_uv.py
+          GAW_TEST_BIN="$bundle/gaw.exe" python -B tools/texture_review/test_scene_distance.py
           GAW_TEST_BIN="$bundle/gaw.exe" GAW_TEST_SERVER="$bundle/tools/gaw_mcp.py" python tools/test_gaw_mcp.py
           if ! command -v ffmpeg > /dev/null; then
             choco install ffmpeg --yes --no-progress
@@ -158,6 +160,18 @@ jobs:
               if ($app.ExitCode -ne 0 -or !$result.aaf -or !$result.jsfx -or !$result.native_effects) { throw "Audio Studio startup failed: $result" }
           '
           python "$bundle/tools/prop_portability/make_fixture.py" "$bundle/crate-fixture"
+          "$bundle/gaw.exe" shot "$bundle/crate-fixture/stock.glb" --size 96 --passes albedo,depth,id,uv,position --out-dir "$bundle/shot-check"
+          SHOT="$bundle/shot-check" python - <<'PY'
+          import os
+          from pathlib import Path
+          import numpy as np
+
+          shot = Path(os.environ["SHOT"])
+          ids = np.load(shot / "id.npy")
+          assert ids.shape == (96, 96) and (ids > 0).any()
+          assert np.isfinite(np.load(shot / "uv.npy")[ids > 0]).all()
+          assert (shot / "albedo.png").is_file()
+          PY
           pwsh -NoProfile -File "$bundle/tools/prop_portability/Verify-Prop.ps1" -Gaw "$bundle/gaw.exe" -Fixture "$bundle/crate-fixture"
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2

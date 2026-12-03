@@ -23,6 +23,8 @@ mod macrocams;
 mod shipcmd;
 mod requestcmd;
 mod viewscmd;
+mod shotcmd;
+mod texturereviewcmd;
 mod boundarycmd;
 mod fbxcmd;
 mod weightscmd;
@@ -217,6 +219,7 @@ const VALUE_OPTS: &[&str] = &[
     "--review-clip", "--review-samples",
     "--front", "--side", "--landmarks", "--references", "--body", "--face", "--face-bone", "--hair", "--hair-bone", "--armor", "--armor-bone", "--scene-out", "--layer-scene", "--layer-out", "--samples", "--mark-script", "--requests-dir", "--dir", "--names", "--geo-id", "--scale",
     "--decode-dds", "--set", "--sets-file", "--stock", "--draw", "--hash", "--sampler", "--cache-mb",
+    "--camera", "--target", "--distance", "--ortho-scale", "--fov", "--passes",
 ];
 
 pub struct Args(Vec<String>);
@@ -279,7 +282,7 @@ fn main() -> std::process::ExitCode {
         Some(c @ ("gate" | "closelook")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "ship") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "requests") => (c.to_owned(), all[1..].to_vec()),
-        Some(c @ "views") => (c.to_owned(), all[1..].to_vec()),
+        Some(c @ ("views" | "shot" | "lens" | "distance")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ "fbx") => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("weights" | "deform-check" | "deform" | "sculpt" | "graft")) => (c.to_owned(), all[1..].to_vec()),
         Some(c @ ("smrpg" | "ffix" | "inventory" | "contact-sheet" | "textures" | "clips" | "sprite-sheet" | "sprite-frames")) => (c.to_owned(), all[1..].to_vec()),
@@ -299,6 +302,8 @@ fn main() -> std::process::ExitCode {
         println!("{}", shipcmd::SHIP_USAGE);
         println!("{}", requestcmd::REQUESTS_USAGE);
         println!("{}", viewscmd::VIEWS_USAGE);
+        println!("{}", shotcmd::USAGE);
+        println!("{}", texturereviewcmd::USAGE);
         println!("{}", fbxcmd::FBX_USAGE);
         println!("{}", weightscmd::WEIGHTS_USAGE);
         println!("{}", deformcmd::DEFORM_USAGE);
@@ -318,6 +323,9 @@ fn main() -> std::process::ExitCode {
         println!("{}", inventorycmd::USAGE);
         println!("{}", comparetreecmd::USAGE);
         std::process::exit(2);
+    }
+    if matches!(cmd.as_str(), "lens" | "distance") {
+        return texturereviewcmd::run(&cmd, &rest);
     }
     let args = Args(rest);
     for key in ["--out", "--out-dir", "--screenshot", "--json-out", "--review-export", "--review-deform", "--render-dir", "--scene-out", "--layer-out", "--patch-out", "--paint-out", "--uv-mask-out"] {
@@ -360,6 +368,7 @@ fn main() -> std::process::ExitCode {
         "ship" => shipcmd::ship_cmd(&args),
         "requests" => requestcmd::requests_cmd(&args),
         "views" => viewscmd::views_cmd(&args),
+        "shot" => shotcmd::run(&args),
         "fbx" => fbxcmd::fbx_cmd(&args),
         "weights" => weightscmd::weights_cmd(&args),
         "deform-check" => deformcmd::deform_cmd(&args),
@@ -408,6 +417,8 @@ fn main() -> std::process::ExitCode {
         println!("{}", shipcmd::SHIP_USAGE);
             println!("{}", requestcmd::REQUESTS_USAGE);
             println!("{}", viewscmd::VIEWS_USAGE);
+            println!("{}", shotcmd::USAGE);
+            println!("{}", texturereviewcmd::USAGE);
             println!("{}", fbxcmd::FBX_USAGE);
             println!("{}", weightscmd::WEIGHTS_USAGE);
             println!("{}", deformcmd::DEFORM_USAGE);

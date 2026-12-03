@@ -128,6 +128,16 @@ pub struct Frame {
     pub pick: Vec<i32>,
 }
 
+/// Optional data sampled at the same winning fragments as the color frame.
+/// Each requested array is replaced by a row-major image.
+#[derive(Default)]
+pub struct SurfacePasses {
+    pub depth: Option<Vec<f32>>,
+    pub uv: Option<Vec<[f32; 2]>>,
+    pub position: Option<Vec<[f32; 3]>>,
+    pub instance: Option<Vec<u32>>,
+}
+
 impl Frame {
     /// Clear uncovered pixels to transparent black and return the visible x, y, width and height.
     pub fn transparent_background(&mut self) -> Option<[usize; 4]> {
@@ -189,17 +199,61 @@ pub struct Options<'a> {
     pub positions: Option<&'a [Vec<[f32; 3]>]>,
 }
 
-fn fetch(l: (usize, usize, &[u8]), u: f32, v: f32) -> [f32; 4] {
+#[derive(Clone, Copy)]
+enum Wrap {
+    Clamp,
+    Repeat,
+    Mirror,
+}
+
+impl Wrap {
+    fn gltf(value: Option<u64>) -> Self {
+        match value {
+            Some(33071) => Self::Clamp,
+            Some(33648) => Self::Mirror,
+            _ => Self::Repeat,
+        }
+    }
+
+    fn index(self, index: f32, size: usize) -> usize {
+        let i = index.floor() as i64;
+        let n = size as i64;
+        let resolved = match self {
+            Self::Clamp => i.clamp(0, n - 1),
+            Self::Repeat => i.rem_euclid(n),
+            Self::Mirror => {
+                let other = i.rem_euclid(2 * n);
+                other.min(2 * n - other - 1)
+            }
+        };
+        resolved as usize
+    }
+}
+
+fn shot_wrap(model: &Model) -> Vec<[Wrap; 2]> {
+    let glb = &model.glb;
+    glb.list("meshes").iter().flat_map(|mesh| {
+        mesh["primitives"].as_array().into_iter().flatten().map(move |part| {
+            let sampler = part["material"].as_u64()
+                .and_then(|i| glb.list("materials").get(i as usize))
+                .and_then(|m| m["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64())
+                .and_then(|i| glb.list("textures").get(i as usize))
+                .and_then(|t| t["sampler"].as_u64())
+                .and_then(|i| glb.list("samplers").get(i as usize));
+            ["wrapS", "wrapT"].map(|key| Wrap::gltf(sampler.and_then(|s| s[key].as_u64())))
+        })
+    }).collect()
+}
+
+fn fetch(l: (usize, usize, &[u8]), u: f32, v: f32, wrap: [Wrap; 2]) -> [f32; 4] {
     let (w, h, px) = l;
     let x = u * w as f32 - 0.5;
     let y = v * h as f32 - 0.5;
     let (x0, y0) = (x.floor(), y.floor());
     let (fx, fy) = (x - x0, y - y0);
-    let cx = |x: f32| (x as i64).clamp(0, w as i64 - 1) as usize;
-    let cy = |y: f32| (y as i64).clamp(0, h as i64 - 1) as usize;
     let mut out = [0.0; 4];
     for (dx, dy, wt) in [(0.0, 0.0, (1.0 - fx) * (1.0 - fy)), (1.0, 0.0, fx * (1.0 - fy)), (0.0, 1.0, (1.0 - fx) * fy), (1.0, 1.0, fx * fy)] {
-        let o = (cy(y0 + dy) * w + cx(x0 + dx)) * 4;
+        let o = (wrap[1].index(y0 + dy, h) * w + wrap[0].index(x0 + dx, w)) * 4;
         for c in 0..4 {
             out[c] += wt * px[o + c] as f32;
         }
@@ -207,11 +261,11 @@ fn fetch(l: (usize, usize, &[u8]), u: f32, v: f32) -> [f32; 4] {
     out
 }
 
-fn sample(t: &Texture, u: f32, v: f32, lod: f32, filter: Filter) -> [f32; 4] {
+fn sample(t: &Texture, u: f32, v: f32, lod: f32, filter: Filter, wrap: [Wrap; 2]) -> [f32; 4] {
     match filter {
         Filter::Texels => {
-            let sx = ((u * t.w as f32) as i64).clamp(0, t.w as i64 - 1) as usize;
-            let sy = ((v * t.h as f32) as i64).clamp(0, t.h as i64 - 1) as usize;
+            let sx = wrap[0].index(u * t.w as f32, t.w);
+            let sy = wrap[1].index(v * t.h as f32, t.h);
             let o = (sy * t.w + sx) * 4;
             [t.rgba[o] as f32, t.rgba[o + 1] as f32, t.rgba[o + 2] as f32, t.rgba[o + 3] as f32]
         }
@@ -219,11 +273,11 @@ fn sample(t: &Texture, u: f32, v: f32, lod: f32, filter: Filter) -> [f32; 4] {
             let lod = lod.clamp(0.0, (t.levels() - 1) as f32);
             let l0 = lod.floor() as usize;
             let f = lod - l0 as f32;
-            let a = fetch(t.level(l0), u, v);
+            let a = fetch(t.level(l0), u, v, wrap);
             if f < 0.01 || l0 + 1 >= t.levels() {
                 return a;
             }
-            let b = fetch(t.level(l0 + 1), u, v);
+            let b = fetch(t.level(l0 + 1), u, v, wrap);
             std::array::from_fn(|c| a[c] * (1.0 - f) + b[c] * f)
         }
     }
@@ -245,18 +299,31 @@ pub fn render_preview(
     model: &Model, textures: &[Option<Texture>], o: &Options, pose: &[PosedPrimitive],
     tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>,
 ) -> Frame {
-    draw(model, textures, o, tint, None, Some(pose))
+    draw(model, textures, o, tint, None, Some(pose), None)
 }
 
 pub fn render_masked(model: &Model, textures: &[Option<Texture>], o: &Options, tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>, keep: Option<&dyn Fn(usize, usize) -> bool>) -> Frame {
-    draw(model, textures, o, tint, keep, None)
+    draw(model, textures, o, tint, keep, None, None)
+}
+
+/// Render an unlit GLB shot and sample its visible surface on the same pixel grid.
+pub fn render_passes(model: &Model, textures: &[Option<Texture>], o: &Options, pose: &[PosedPrimitive],
+                     keep: &dyn Fn(usize, usize) -> bool, passes: &mut SurfacePasses) -> Frame {
+    draw(model, textures, o, &|_, _| None, Some(keep), Some(pose), Some(passes))
 }
 
 fn draw(
     model: &Model, textures: &[Option<Texture>], o: &Options, tint: &dyn Fn(usize, usize) -> Option<[u8; 3]>,
     keep: Option<&dyn Fn(usize, usize) -> bool>, pose: Option<&[PosedPrimitive]>,
+    mut passes: Option<&mut SurfacePasses>,
 ) -> Frame {
     let (w, h) = (o.w.max(1), o.h.max(1));
+    let wraps = passes.is_some().then(|| shot_wrap(model));
+    if let Some(p) = passes.as_deref_mut() {
+        if let Some(uv) = &mut p.uv { *uv = vec![[f32::NAN; 2]; w * h]; }
+        if let Some(position) = &mut p.position { *position = vec![[f32::NAN; 3]; w * h]; }
+        if let Some(instance) = &mut p.instance { *instance = vec![0; w * h]; }
+    }
     let mut rgba = vec![0u8; w * h * 4];
     let (top, bot) = o.background;
     for y in 0..h {
@@ -274,11 +341,12 @@ fn draw(
     let oscale = 0.5 * h as f32 / cam.ortho_half.max(1e-6);
     let (cx, cy) = (0.5 * w as f32, 0.5 * h as f32);
     let offsets = tri_offsets(model);
-    for i in 0..pose.map_or(model.meshes.len(), <[PosedPrimitive]>::len) {
-        let instance = pose.map(|draws| &draws[i]);
-        let mi = instance.map_or(i, |instance| instance.mesh);
+    for draw_index in 0..pose.map_or(model.meshes.len(), <[PosedPrimitive]>::len) {
+        let instance = pose.map(|draws| &draws[draw_index]);
+        let mi = instance.map_or(draw_index, |instance| instance.mesh);
         let m = &model.meshes[mi];
         let tex = m.image.and_then(|i| textures.get(i)).and_then(|t| t.as_ref());
+        let wrap = wraps.as_ref().and_then(|a| a.get(mi)).copied().unwrap_or([Wrap::Clamp; 2]);
         // Project one primitive at a time, keeping shared mesh vertices in local space.
         let project = |p| {
             let d = sub(p, eye);
@@ -301,7 +369,7 @@ fn draw(
             if a.iter().chain(&b).chain(&c).any(|v| !v.is_finite()) {
                 continue;
             }
-            if !cam.ortho && (a[2] < 1e-3 || b[2] < 1e-3 || c[2] < 1e-3) {
+            if (!cam.ortho || passes.is_some()) && (a[2] < 1e-3 || b[2] < 1e-3 || c[2] < 1e-3) {
                 continue;
             }
             let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
@@ -342,17 +410,17 @@ fn draw(
                     if z <= izbuf[i] {
                         continue;
                     }
-                    let mut col = [200.0f32, 200.0, 200.0, 255.0];
-                    if let Some(tx) = tex {
-                        let (tu, tv) = if cam.ortho {
-                            (w0 * uv[0][0] + w1 * uv[1][0] + w2 * uv[2][0], w0 * uv[0][1] + w1 * uv[1][1] + w2 * uv[2][1])
+                    let surface_uv = || {
+                        std::array::from_fn(|k| if cam.ortho {
+                            w0 * uv[0][k] + w1 * uv[1][k] + w2 * uv[2][k]
                         } else {
-                            (
-                                (w0 * uv[0][0] * iz[0] + w1 * uv[1][0] * iz[1] + w2 * uv[2][0] * iz[2]) / z,
-                                (w0 * uv[0][1] * iz[0] + w1 * uv[1][1] * iz[1] + w2 * uv[2][1] * iz[2]) / z,
-                            )
-                        };
-                        col = sample(tx, tu, tv, lod, o.filter);
+                            (w0 * uv[0][k] * iz[0] + w1 * uv[1][k] * iz[1] + w2 * uv[2][k] * iz[2]) / z
+                        })
+                    };
+                    let coordinates = (tex.is_some() || passes.as_ref().is_some_and(|p| p.uv.is_some())).then(surface_uv);
+                    let mut col = [200.0f32, 200.0, 200.0, 255.0];
+                    if let (Some(tx), Some([tu, tv])) = (tex, coordinates) {
+                        col = sample(tx, tu, tv, lod, o.filter, wrap);
                         if col[3] < 128.0 {
                             continue; // alpha cutout
                         }
@@ -369,6 +437,15 @@ fn draw(
                     }
                     izbuf[i] = z;
                     pick[i] = gid;
+                    if let Some(p) = passes.as_deref_mut() {
+                        if let Some(out) = &mut p.uv { out[i] = coordinates.unwrap(); }
+                        if let Some(out) = &mut p.instance { out[i] = draw_index as u32 + 1; }
+                        if let Some(out) = &mut p.position {
+                            let (distance, scale) = if cam.ortho { (-z, oscale) } else { (z.recip(), focal * z) };
+                            let (horizontal, vertical) = ((px - cx) / scale, (cy - py) / scale);
+                            out[i] = std::array::from_fn(|axis| eye[axis] + f[axis] * distance + r[axis] * horizontal + u[axis] * vertical);
+                        }
+                    }
                     for k in 0..3 {
                         rgba[i * 4 + k] = col[k].clamp(0.0, 255.0) as u8;
                     }
@@ -376,5 +453,26 @@ fn draw(
             }
         }
     }
+    if let Some(depth) = passes.and_then(|p| p.depth.as_mut()) {
+        for (value, &id) in izbuf.iter_mut().zip(&pick) {
+            *value = if id < 0 { f32::INFINITY } else if cam.ortho { -*value } else { value.recip() };
+        }
+        *depth = izbuf;
+    }
     Frame { w, h, rgba, pick }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_samples_both_sides_of_the_texel_boundary() {
+        let pixels = [255, 0, 0, 255, 0, 0, 255, 255];
+        let level = (2, 1, pixels.as_slice());
+        assert_eq!(fetch(level, 1.25, 0.5, [Wrap::Repeat, Wrap::Clamp]), [255.0, 0.0, 0.0, 255.0]);
+        assert_eq!(fetch(level, 1.25, 0.5, [Wrap::Mirror, Wrap::Clamp]), [0.0, 0.0, 255.0, 255.0]);
+        assert_eq!(fetch(level, 1.0, 0.5, [Wrap::Repeat, Wrap::Clamp]), [127.5, 0.0, 127.5, 255.0]);
+        assert_eq!(fetch(level, 1.0, 0.5, [Wrap::Clamp, Wrap::Clamp]), [0.0, 0.0, 255.0, 255.0]);
+    }
 }

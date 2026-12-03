@@ -22,6 +22,9 @@ Run it as `gaw` if it is on PATH, otherwise `target/release/gaw.exe` inside the 
 | Replay localized bind-pose brushes or exchange a desktop shape edit | `sculpt` | `references/mark-and-fix.md#shape-recipes` |
 | Draw or replay masked paint and clone strokes on a texture atlas | `textures paint` | `references/texture-paint.md` |
 | Build a mesh-specific atlas mask and see which material uses block texels | `textures uv-mask` | `references/texture-paint.md#make-a-mask-from-a-glb` |
+| Locate collapsed or stretched UVs and trace an atlas pixel to the surface | `gaw lens uv` | `references/texture-review.md#find-bad-uvs` |
+| Render registered color, depth, UV, position, and ID passes from a GLB | `gaw shot` | `references/texture-review.md#capture-a-view` |
+| Check detail, noise, and shimmer across matched camera distances | `gaw distance review` | `references/texture-review.md#review-the-texture-at-distance` |
 | Locate body crossings with face, hair, and armor at rest and during an action | `character-layer-check` | `references/character-references.md` |
 | Use a separate character project and inspect its resolved paths | `project --project DIR --json` | `references/project.md` |
 | Find a field by actor or backdrop and identify its stock models | `ffix search`, `ffix field` | `references/ff9.md` |
