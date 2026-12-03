@@ -330,7 +330,7 @@ class Gltf:
             a = np.asarray(im, np.float64)
             den = 65535.0 if im.mode.startswith("I;16") else max(float(a.max()), 1.0)
             a = np.clip(a / den * 255 + 0.5, 0, 255).astype(np.uint8)
-            im = Image.fromarray(a, "L")
+            im = Image.fromarray(a)
         return im.convert("RGBA")
 
     def material_textures(self, mat_i: int) -> dict[str, dict]:

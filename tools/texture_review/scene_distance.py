@@ -247,7 +247,7 @@ def _periodicity(gray):
 
 
 def _global_bounds(mask, offset):
-    box = Image.fromarray((mask.astype(np.uint8) * 255), mode="L").getbbox()
+    box = Image.fromarray(mask.astype(np.uint8) * 255).getbbox()
     if box is None:
         return None
     return [box[0] + offset[0], box[1] + offset[1], box[2] + offset[0], box[3] + offset[1]]

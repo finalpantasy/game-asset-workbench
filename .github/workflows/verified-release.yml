@@ -88,6 +88,7 @@ jobs:
                   path for path in sorted((Path("tools") / folder).iterdir())
                   if path.suffix in {".py", ".ps1", ".md"} and not path.name.startswith("test_")
               )
+          helpers.append(Path("tools/lens/requirements.txt"))
           docs = (Path("docs/audio-review.md"), Path("docs/audio-mix.md"), Path("docs/audio-library.md"), Path("docs/mcp.md"), Path("docs/ffix-fixtures.example.json"),
                   *Path("docs/screenshots").glob("*.png"))
           with zipfile.ZipFile(sys.argv[1], 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as z:
@@ -127,7 +128,7 @@ jobs:
         run: |
           bundle=$(cygpath -m "$(mktemp -d)")
           python -m zipfile -e "$ZIP" "$bundle"
-          python -m pip install numpy pillow scipy
+          python -m pip install -r "$bundle/tools/lens/requirements.txt"
           GAW_TEST_BIN="$bundle/gaw.exe" python -B tools/lens/tests/test_uv.py
           GAW_TEST_BIN="$bundle/gaw.exe" python -B tools/texture_review/test_scene_distance.py
           GAW_TEST_BIN="$bundle/gaw.exe" GAW_TEST_SERVER="$bundle/tools/gaw_mcp.py" python tools/test_gaw_mcp.py

@@ -43,4 +43,4 @@ Supply PNG pairs with matching cameras and framing. Each pair records its distan
 
 The report locates detail loss and high-frequency noise. Consecutive registered frames also support shimmer checks. See both evidence formats in the [synthetic sample manifests](https://github.com/finalpantasy/game-asset-workbench/blob/main/tools/texture_review/test_scene_distance.py).
 
-The UV and distance commands use Python with NumPy and Pillow. The commands accept `--python PATH` when those libraries are installed in a separate environment.
+The UV audit uses NumPy, Pillow, SciPy, and OpenCV. The distance review needs NumPy and Pillow. Install the full set from the release folder with `python -m pip install -r tools/lens/requirements.txt`. Both commands accept `--python PATH` to select a Python environment.

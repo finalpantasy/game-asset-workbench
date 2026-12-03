@@ -8,7 +8,7 @@ pub const USAGE: &str = "  gaw lens uv MODEL.glb [--atlas NAME] [--probe X,Y] [-
       Audit UV folds, stretch, padding, and texel ownership.
   gaw distance review CAPTURES.json --out NEW
       Check detail retention, excess texture noise, and shimmer in registered captures.
-      Python with NumPy and Pillow is required. Both commands accept --python PATH.";
+      Both commands accept --python PATH. See tools/lens/requirements.txt for dependencies.";
 
 pub fn run(command: &str, args: &[String]) -> ExitCode {
     let script = tool_script(if command == "lens" {
@@ -47,7 +47,7 @@ pub fn run(command: &str, args: &[String]) -> ExitCode {
         ),
         Err(error) => {
             eprintln!(
-                "Could not run {}: {error}. Set --python to an interpreter with NumPy and Pillow.",
+                "Could not run {}: {error}. Set --python to an interpreter with the review dependencies.",
                 python.to_string_lossy()
             );
             ExitCode::FAILURE

@@ -49,7 +49,7 @@ def write_glb(path, meshes, image=None, wrap=REPEAT):
     j = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": list(range(len(nodes)))}], "nodes": nodes,
          "meshes": gm, "materials": [{"name": "atlas_mat", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]}
     if image is not None:
-        bio = io.BytesIO(); Image.fromarray(image, "RGBA").save(bio, "PNG")
+        bio = io.BytesIO(); Image.fromarray(image).save(bio, "PNG")
         while len(blob) % 4:
             blob.append(0)
         views.append({"buffer": 0, "byteOffset": len(blob), "byteLength": len(bio.getvalue())})
