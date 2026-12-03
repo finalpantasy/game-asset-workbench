@@ -8,6 +8,7 @@ use wb_core::terrain::artifacts::{self, Opts as AOpts};
 use wb_core::terrain::draw::{auto_scale, decorate, shade, Canvas, OverlayMode, ShadeOpts};
 use wb_core::terrain::erode::{self, Params};
 use wb_core::terrain::field::{pair_paths, read_f32};
+use wb_core::terrain::look;
 use wb_core::terrain::section::{self, Opts as SOpts};
 use wb_core::terrain::{synth, Field};
 
@@ -44,7 +45,18 @@ pub const TERRAIN_USAGE: &str = "  gaw terrain erode IN.hf.json --out-dir NEW_DI
       (d) relief on one scale: height spectrum in half-octave bands (tiles up to 256 cells, fields
           from 128). FAIL when a band has --scale-peak-max (2.0) times the energy of the bands one
           octave either side, or the spectral slope is under --scale-slope-min (2.5).
+      --landform dunes         dune fields are one size by nature: the scale limit becomes 3x
+                               (an explicit --scale-peak-max still wins)
           --sea M  --json (print the report)
+  gaw terrain look CAPTURE.png --out-dir NEW_DIR [--reference REF.png] [--horizon F] [--ref-horizon F]
+      Measures the dusk look of a landscape frame or photo, no pass or fail: (a) haze, how much of
+      the near ground's color distance from the horizon sky is left 1-2% below the horizon (0 = fully
+      faded into the sky), next to the far/near contrast; (b) light split, lit ground b* minus
+      shadowed ground b* (positive = warm light over cool shadow). Distance comes from the angle
+      below the horizon, so it assumes flat ground and a level camera. The horizon is found (detail
+      rises, lightness drops) unless --horizon gives it as a share of the height from the top.
+      --reference compares a second image on the same measures. Writes look-report.json and
+      look-overlay.png (horizon red, sky sample cyan, ground bands green).
   gaw terrain section IN.hf.json --line \"x1,z1;x2,z2[;...]\" --out-dir NEW_DIR [options]
       Heights along a polyline in world meters, plus cross-sections perpendicular to it, each called
       crown, swale, side-slope or flat. Writes section.json (profile, crown and lowest point,
@@ -70,7 +82,7 @@ const VALUE_OPTS: [&str; 48] = [
     "--thermal-rate", "--sea", "--min", "--max", "--cell", "--origin", "--window", "--periodic-max", "--min-lag", "--line-min", "--line-quantile", "--line-smooth", "--line-gap", "--beach-h", "--shallow-d", "--segment",
     "--coast-cv-min", "--coast-even-share", "--coast-max", "--scale-peak-max", "--scale-slope-min", "--line", "--cross-step", "--half-width", "--step", "--tol", "--contour", "--major", "--scale", "--overlay", "--overlay-mode", "--kind",
 ];
-const MORE_VALUE_OPTS: [&str; 6] = ["--azimuth", "--altitude", "--zfactor", "--nx", "--nz", "--name"];
+const MORE_VALUE_OPTS: [&str; 10] = ["--azimuth", "--altitude", "--zfactor", "--nx", "--nz", "--name", "--landform", "--reference", "--horizon", "--ref-horizon"];
 
 struct A<'a>(&'a [String]);
 
@@ -214,7 +226,8 @@ pub fn terrain_cmd(args: &crate::Args) -> Result<(), String> {
         "shade" => shade_cmd(&a),
         "synth" => synth_cmd(&a),
         "convert" => convert_cmd(&a),
-        other => Err(format!("unknown terrain command `{other}`: erode, artifacts, section, shade, synth, convert\n{TERRAIN_USAGE}")),
+        "look" => look_cmd(&a),
+        other => Err(format!("unknown terrain command `{other}`: erode, artifacts, look, section, shade, synth, convert\n{TERRAIN_USAGE}")),
     }
 }
 
@@ -378,7 +391,7 @@ fn artifacts_cmd(a: &A) -> Result<(), String> {
         coast_cv_min: a.num("--coast-cv-min", d.coast_cv_min)?,
         coast_even_share: a.num("--coast-even-share", d.coast_even_share)?,
         coast_max_m: a.num("--coast-max", d.coast_max_m)?,
-        scale_peak_max: a.num("--scale-peak-max", d.scale_peak_max)?,
+        scale_peak_max: a.num("--scale-peak-max", landform_peak_max(a, d.scale_peak_max)?)?,
         scale_slope_min: a.num("--scale-slope-min", d.scale_slope_min)?,
     };
     let t0 = Instant::now();
@@ -430,6 +443,86 @@ fn artifacts_cmd(a: &A) -> Result<(), String> {
     if !r.pass() {
         std::process::exit(1);
     }
+    Ok(())
+}
+
+/// The scale limit for `--landform`: dunes are one size by nature (Namib 2.3x at 1.3 km).
+fn landform_peak_max(a: &A, default: f64) -> Result<f64, String> {
+    match a.opt("--landform") {
+        None | Some("any") => Ok(default),
+        Some("dunes") => Ok(3.0),
+        Some(o) => Err(format!("--landform {o}: any or dunes")),
+    }
+}
+
+fn load_rgb(p: &Path) -> Result<image::RgbImage, String> {
+    Ok(image::open(p).map_err(|e| format!("{}: {e}", p.display()))?.to_rgb8())
+}
+
+fn look_line(k: &look::Look) -> String {
+    let f = |v: Option<f64>, d: usize| v.map(|x| format!("{x:.d$}")).unwrap_or("-".into());
+    format!(
+        "horizon {:.2}, haze {}, far contrast {}x near, split {}",
+        k.horizon,
+        f(k.haze, 2),
+        f(k.haze_contrast, 2),
+        k.split.map(|x| format!("{x:+.1}")).unwrap_or("-".into())
+    )
+}
+
+fn look_cmd(a: &A) -> Result<(), String> {
+    let inp = a.positionals().into_iter().next().ok_or("give the capture: CAPTURE.png (or .jpg)")?;
+    let out = out_dir(a)?;
+    let img = load_rgb(&inp)?;
+    let o = look::Opts { horizon: a.num_opt("--horizon")?, ..Default::default() };
+    let k = look::analyze(&img, &o)?;
+    let mut rep = json!({ "gaw_terrain_look": 1, "input": inp.display().to_string(), "capture": look::report_json(&k) });
+    save_png(&look::overlay(&img, &k), &out.join("look-overlay.png"))?;
+    println!(
+        "horizon {:.2} of the height from the top ({})",
+        k.horizon,
+        if k.horizon_auto { "found; set with --horizon" } else { "from --horizon" }
+    );
+    match (k.haze, k.haze_contrast) {
+        (Some(h), Some(c)) => {
+            println!("haze {h:.2}: far ground (1-2% below the horizon) keeps {h:.2} of the near ground's color distance from the horizon sky (0 = faded into the sky)");
+            println!("       far contrast {c:.2}x near (perspective raises this on flat ground; haze lowers it)");
+        }
+        _ => println!("haze -: too little ground below the horizon"),
+    }
+    match (k.split, &k.lit_lab, &k.shadow_lab) {
+        (Some(s), Some(l), Some(d)) => println!("light split {s:+.1}: lit ground b* {:+.1}, shadow b* {:+.1} (positive = warm light over cool shadow)", l[2], d[2]),
+        _ => println!("light split -: too little ground"),
+    }
+    for n in &k.notes {
+        println!("note: {n}");
+    }
+    if let Some(rp) = a.opt("--reference") {
+        let rp = PathBuf::from(rp);
+        let rimg = load_rgb(&rp)?;
+        let ro = look::Opts { horizon: a.num_opt("--ref-horizon")?, ..Default::default() };
+        let rk = look::analyze(&rimg, &ro)?;
+        save_png(&look::overlay(&rimg, &rk), &out.join("look-reference-overlay.png"))?;
+        println!("reference {}: {}", rp.display(), look_line(&rk));
+        let d = |x: Option<f64>, y: Option<f64>| x.zip(y).map(|(x, y)| x - y);
+        let (dh, ds) = (d(k.haze, rk.haze), d(k.split, rk.split));
+        println!(
+            "capture minus reference: haze {}, split {}",
+            dh.map(|v| format!("{v:+.2}")).unwrap_or("-".into()),
+            ds.map(|v| format!("{v:+.1}")).unwrap_or("-".into())
+        );
+        for n in &rk.notes {
+            println!("note (reference): {n}");
+        }
+        rep["reference_input"] = json!(rp.display().to_string());
+        rep["reference"] = look::report_json(&rk);
+        rep["difference"] = json!({ "haze": dh.map(|v| r3(v)), "split": ds.map(|v| r3(v)) });
+    }
+    write_json(&out.join("look-report.json"), &rep)?;
+    if a.flag("--json") {
+        println!("{}", serde_json::to_string_pretty(&rep).unwrap());
+    }
+    println!("wrote {}", out.display());
     Ok(())
 }
 
