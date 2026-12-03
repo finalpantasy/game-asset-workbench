@@ -40,7 +40,11 @@ pub const TERRAIN_USAGE: &str = "  gaw terrain erode IN.hf.json --out-dir NEW_DI
       (c) even coast (needs a sea level): beach band (sea to sea + --beach-h, 2 m) and shallows band
           (sea to sea - --shallow-d, 3 m) widths along the slope; CV per --segment M (200) square.
           FAIL when --coast-even-share (0.5) of segments have a CV under --coast-cv-min (0.15)
-          in either band. --coast-max M (300) caps a band width.  --sea M  --json (print the report)
+          in either band. --coast-max M (300) caps a band width.
+      (d) relief on one scale: height spectrum in half-octave bands (tiles up to 256 cells, fields
+          from 128). FAIL when a band has --scale-peak-max (2.0) times the energy of the bands one
+          octave either side, or the spectral slope is under --scale-slope-min (2.5).
+          --sea M  --json (print the report)
   gaw terrain section IN.hf.json --line \"x1,z1;x2,z2[;...]\" --out-dir NEW_DIR [options]
       Heights along a polyline in world meters, plus cross-sections perpendicular to it, each called
       crown, swale, side-slope or flat. Writes section.json (profile, crown and lowest point,
@@ -53,18 +57,18 @@ pub const TERRAIN_USAGE: &str = "  gaw terrain erode IN.hf.json --out-dir NEW_DI
       --mask M                 tint a 0..1 mask orange
       --overlay MAP [--overlay-mode heat|log|diverging|tint]   a second map on the same grid (heat)
       --azimuth DEG (315)  --altitude DEG (45)  --zfactor F (1)  --sea M
-  gaw terrain synth --kind island|noise|cone|bumps|trench|ring --out-dir NEW_DIR [--nx N --nz N --cell M --seed N]
+  gaw terrain synth --kind island|noise|cone|bumps|trench|ring|ridged --out-dir NEW_DIR [--nx N --nz N --cell M --seed N]
       Writes a synthetic field (NAME.hf.json + .f32 + NAME-shade.png, NAME = the kind) to try the
-      tools on: island, multi-scale noise, a cone, and three fields with a known tell (a sine-bump
-      grid, a straight trench, a constant-width beach ring). Default 256 x 256 at 4 m.
+      tools on: island, multi-scale noise, a cone, and four fields with a known tell (a sine-bump
+      grid, a straight trench, a constant-width beach ring, one octave of ridged noise). Default 256 x 256 at 4 m.
   gaw terrain convert IN --out OUT [--min M --max M] [--cell M --origin X,Z --sea M]
       Between NAME.hf.json + .f32 and 16-bit grayscale PNG. PNG in needs --min --max --cell; PNG out
       maps --min..--max (default the field's range) to 0..65535 and prints the range used.";
 
-const VALUE_OPTS: [&str; 46] = [
+const VALUE_OPTS: [&str; 48] = [
     "--out-dir", "--out", "--mask", "--seed", "--droplets", "--life", "--inertia", "--capacity", "--min-slope", "--erode", "--deposit", "--evaporate", "--gravity", "--radius", "--talus", "--thermal-iters",
     "--thermal-rate", "--sea", "--min", "--max", "--cell", "--origin", "--window", "--periodic-max", "--min-lag", "--line-min", "--line-quantile", "--line-smooth", "--line-gap", "--beach-h", "--shallow-d", "--segment",
-    "--coast-cv-min", "--coast-even-share", "--coast-max", "--line", "--cross-step", "--half-width", "--step", "--tol", "--contour", "--major", "--scale", "--overlay", "--overlay-mode", "--kind",
+    "--coast-cv-min", "--coast-even-share", "--coast-max", "--scale-peak-max", "--scale-slope-min", "--line", "--cross-step", "--half-width", "--step", "--tol", "--contour", "--major", "--scale", "--overlay", "--overlay-mode", "--kind",
 ];
 const MORE_VALUE_OPTS: [&str; 6] = ["--azimuth", "--altitude", "--zfactor", "--nx", "--nz", "--name"];
 
@@ -374,6 +378,8 @@ fn artifacts_cmd(a: &A) -> Result<(), String> {
         coast_cv_min: a.num("--coast-cv-min", d.coast_cv_min)?,
         coast_even_share: a.num("--coast-even-share", d.coast_even_share)?,
         coast_max_m: a.num("--coast-max", d.coast_max_m)?,
+        scale_peak_max: a.num("--scale-peak-max", d.scale_peak_max)?,
+        scale_slope_min: a.num("--scale-slope-min", d.scale_slope_min)?,
     };
     let t0 = Instant::now();
     let r = artifacts::analyze(&f, &o)?;
@@ -401,6 +407,19 @@ fn artifacts_cmd(a: &A) -> Result<(), String> {
             c.share_even_beach * 100.0,
             c.share_even_shallow * 100.0,
             o.coast_even_share * 100.0
+        ),
+    }
+    let s = &r.scale;
+    match &s.skipped {
+        Some(why) => println!("SKIP scale: {why}"),
+        None => println!(
+            "{} scale: strongest band {:.2}x its neighbors at {:.0} m (limit {}x); spectral slope {:.2} (floor {})",
+            pf(s.pass()),
+            s.peak_ratio,
+            s.peak_wavelength_m,
+            o.scale_peak_max,
+            s.slope,
+            o.scale_slope_min
         ),
     }
     if a.flag("--json") {

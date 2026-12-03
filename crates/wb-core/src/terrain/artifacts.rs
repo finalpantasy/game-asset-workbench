@@ -7,7 +7,12 @@
 //!     short gaps is its length;
 //! (c) an even coast: beach band (sea level to sea level + beach height) and shallows band (sea
 //!     level down to a depth) widths measured along the slope at every coast crossing, grouped in
-//!     square segments of a set length; the coefficient of variation per segment.
+//!     square segments of a set length; the coefficient of variation per segment;
+//! (d) relief on one scale: the height spectrum (Welch average of detrended, tapered tiles) summed
+//!     in half-octave bands. A band whose energy stands well above the bands one octave either side
+//!     is relief made at one size (single-octave or ridged noise); a spectrum that falls too slowly
+//!     toward fine scales is noise that erosion never smoothed. Thresholds were set on 18 real
+//!     elevation tiles (mountains, canyons, loess, plains, dunes) and on synthetic ridged noise.
 use super::draw::{box_px, decorate, px, shade, Canvas, ShadeOpts};
 use super::fft::{fft2, C};
 use super::field::{bilinear, blur, laplacian, quantile, Field};
@@ -41,6 +46,11 @@ pub struct Opts {
     pub coast_even_share: f64,
     /// Longest band width measured, in meters.
     pub coast_max_m: f64,
+    /// A half-octave band with this many times the energy of the bands one octave either side
+    /// (geometric mean) fails.
+    pub scale_peak_max: f64,
+    /// A spectral slope (power falls as wavenumber^-slope) under this fails.
+    pub scale_slope_min: f64,
 }
 
 impl Default for Opts {
@@ -60,6 +70,8 @@ impl Default for Opts {
             coast_cv_min: 0.15,
             coast_even_share: 0.5,
             coast_max_m: 300.0,
+            scale_peak_max: 2.0,
+            scale_slope_min: 2.5,
         }
     }
 }
@@ -121,6 +133,37 @@ pub struct Report {
     pub longest_line_m: f64,
     pub lines_pass: bool,
     pub coast: Option<CoastReport>,
+    pub scale: ScaleReport,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScaleBand {
+    /// Center wavelength of the half-octave band.
+    pub wavelength_m: f64,
+    /// Share of the measured relief energy in this band.
+    pub share: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ScaleReport {
+    /// Why the check did not run (a small or near-flat field); it then passes.
+    pub skipped: Option<String>,
+    pub tile: usize,
+    pub tiles: usize,
+    /// RMS height after removing each tile's plane.
+    pub relief_rms_m: f64,
+    pub bands: Vec<ScaleBand>,
+    pub peak_ratio: f64,
+    pub peak_wavelength_m: f64,
+    pub peak_pass: bool,
+    pub slope: f64,
+    pub slope_pass: bool,
+}
+
+impl ScaleReport {
+    pub fn pass(&self) -> bool {
+        self.skipped.is_some() || (self.peak_pass && self.slope_pass)
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,7 +180,7 @@ pub struct CoastReport {
 
 impl Report {
     pub fn pass(&self) -> bool {
-        self.periodic_pass && self.lines_pass && self.coast.as_ref().is_none_or(|c| c.pass)
+        self.periodic_pass && self.lines_pass && self.coast.as_ref().is_none_or(|c| c.pass) && self.scale.pass()
     }
 }
 
@@ -152,6 +195,7 @@ pub fn analyze(f: &Field, o: &Opts) -> Result<Report, String> {
     if let Some(s) = sea {
         r.coast = Some(coast(f, s, o));
     }
+    r.scale = scale(f, o);
     Ok(r)
 }
 
@@ -660,6 +704,124 @@ fn coast(f: &Field, sea: f64, o: &Opts) -> CoastReport {
     }
 }
 
+// ---------- (d) relief on one scale ----------
+
+/// Up to `max` evenly spaced tile starts covering 0..=span with about half-tile overlap.
+fn tile_starts(span: usize, step: usize, max: usize) -> Vec<usize> {
+    let n = (span.div_ceil(step.max(1)) + 1).clamp(1, max);
+    if n == 1 {
+        return vec![span / 2];
+    }
+    (0..n).map(|i| (i * span + (n - 1) / 2) / (n - 1)).collect()
+}
+
+fn scale(f: &Field, o: &Opts) -> ScaleReport {
+    let mut r = ScaleReport { peak_pass: true, slope_pass: true, ..Default::default() };
+    let m = f.nx.min(f.nz);
+    if m < 128 {
+        r.skipped = Some(format!("field is {m} cells on its short side; the scale check needs 128"));
+        return r;
+    }
+    // Largest power of two up to half the short side, capped at 256: at least 3 x 3 overlapping
+    // tiles are averaged, since one tile leaves the widest bands with a few dozen samples and a
+    // pure power law can then show a false 2x peak.
+    let t = (1usize << (usize::BITS - 1 - (m / 2).leading_zeros())).min(256);
+    r.tile = t;
+    let hann: Vec<f64> = (0..t).map(|i| 0.5 - 0.5 * (std::f64::consts::TAU * (i as f64 + 0.5) / t as f64).cos()).collect();
+    let c0 = (t as f64 - 1.0) / 2.0;
+    let sxx: f64 = (0..t).map(|i| (i as f64 - c0).powi(2)).sum::<f64>() * t as f64;
+    let mut acc = vec![0.0f64; t * t];
+    let mut ss = 0.0f64;
+    let mut buf = vec![C::default(); t * t];
+    let xs = tile_starts(f.nx - t, t / 2, 24);
+    let zs = tile_starts(f.nz - t, t / 2, 24);
+    for &z0 in &zs {
+        for &x0 in &xs {
+            // Remove the tile's plane (least squares) so a regional tilt does not leak into every band.
+            let (mut mean, mut ax, mut az) = (0.0f64, 0.0f64, 0.0f64);
+            for j in 0..t {
+                for i in 0..t {
+                    let v = f.h[(z0 + j) * f.nx + x0 + i] as f64;
+                    mean += v;
+                    ax += v * (i as f64 - c0);
+                    az += v * (j as f64 - c0);
+                }
+            }
+            mean /= (t * t) as f64;
+            ax /= sxx;
+            az /= sxx;
+            for j in 0..t {
+                for i in 0..t {
+                    let v = f.h[(z0 + j) * f.nx + x0 + i] as f64 - mean - ax * (i as f64 - c0) - az * (j as f64 - c0);
+                    ss += v * v;
+                    buf[j * t + i] = C::new(v * hann[i] * hann[j], 0.0);
+                }
+            }
+            fft2(&mut buf, t, t, false);
+            for (a, c) in acc.iter_mut().zip(&buf) {
+                *a += c.norm2();
+            }
+            r.tiles += 1;
+        }
+    }
+    r.relief_rms_m = (ss / (r.tiles * t * t) as f64).sqrt();
+    if r.relief_rms_m < 0.1 {
+        r.skipped = Some(format!("relief is {:.3} m RMS after removing the regional slope; too flat to judge", r.relief_rms_m));
+        return r;
+    }
+    // Half-octave bands from 2 cycles per tile up to t/4 (finer bands sit near the grid limit,
+    // where resampling and interpolation smooth every field alike).
+    let mut edges = Vec::new();
+    let mut e = 2.0f64;
+    while e <= t as f64 / 4.0 + 1e-9 {
+        edges.push(e);
+        e *= std::f64::consts::SQRT_2;
+    }
+    let nb = edges.len() - 1;
+    let mut energy = vec![0.0f64; nb];
+    let fq = |i: usize| if i <= t / 2 { i as f64 } else { i as f64 - t as f64 };
+    for j in 0..t {
+        for i in 0..t {
+            let k = fq(i).hypot(fq(j));
+            if k < edges[0] || k >= edges[nb] {
+                continue;
+            }
+            let b = (((k.log2() - 1.0) * 2.0).floor() as usize).min(nb - 1);
+            energy[b] += acc[j * t + i];
+        }
+    }
+    let total: f64 = energy.iter().sum();
+    if total <= 0.0 || energy.iter().any(|&v| v <= 0.0) {
+        r.skipped = Some("no relief energy in some scale band".into());
+        return r;
+    }
+    let kc: Vec<f64> = (0..nb).map(|b| (edges[b] * edges[b + 1]).sqrt()).collect();
+    let l: Vec<f64> = energy.iter().map(|v| v.log2()).collect();
+    r.bands = (0..nb).map(|b| ScaleBand { wavelength_m: t as f64 / kc[b] * f.cell, share: energy[b] / total }).collect();
+    // Peak: a band against the bands one octave (two half-octaves) either side. A power law gives 0.
+    let (mut best, mut at) = (f64::MIN, 0usize);
+    for b in 2..nb.saturating_sub(2) {
+        let p = l[b] - 0.5 * (l[b - 2] + l[b + 2]);
+        if p > best {
+            best = p;
+            at = b;
+        }
+    }
+    if best > f64::MIN {
+        r.peak_ratio = best.exp2();
+        r.peak_wavelength_m = r.bands[at].wavelength_m;
+        r.peak_pass = r.peak_ratio < o.scale_peak_max;
+    }
+    // Slope: band energy grows as k^(2 - slope) for power density k^-slope in two dimensions.
+    let lk: Vec<f64> = kc.iter().map(|k| k.log2()).collect();
+    let (mk, ml) = (lk.iter().sum::<f64>() / nb as f64, l.iter().sum::<f64>() / nb as f64);
+    let num: f64 = lk.iter().zip(&l).map(|(a, b)| (a - mk) * (b - ml)).sum();
+    let den: f64 = lk.iter().map(|a| (a - mk).powi(2)).sum();
+    r.slope = 2.0 - num / den;
+    r.slope_pass = r.slope >= o.scale_slope_min;
+    r
+}
+
 // ---------- output ----------
 
 fn r3(v: f64) -> f64 {
@@ -698,14 +860,31 @@ pub fn report_json(f: &Field, r: &Report, o: &Opts) -> Value {
             json!({"pass": c.pass, "sea_level": c.sea_level, "samples": c.samples.len(), "segments_checked": c.segments.len(), "median_beach_cv": c.median_beach_cv.map(r3), "median_shallow_cv": c.median_shallow_cv.map(r3), "share_even_beach": r3(c.share_even_beach), "share_even_shallow": r3(c.share_even_shallow), "segments": segs})
         }
     };
+    let s = &r.scale;
+    let scale = match &s.skipped {
+        Some(why) => json!({"pass": true, "skipped": why}),
+        None => json!({
+            "pass": s.pass(),
+            "tile_cells": s.tile,
+            "tiles": s.tiles,
+            "relief_rms_m": r3(s.relief_rms_m),
+            "peak_pass": s.peak_pass,
+            "peak_ratio": r3(s.peak_ratio),
+            "peak_wavelength_m": r3(s.peak_wavelength_m),
+            "slope_pass": s.slope_pass,
+            "spectral_slope": r3(s.slope),
+            "bands": s.bands.iter().map(|b| json!({"wavelength_m": r3(b.wavelength_m), "energy_share": r3(b.share)})).collect::<Vec<_>>(),
+        }),
+    };
     json!({
         "gaw_terrain_artifacts": 1,
         "pass": r.pass(),
         "grid": f.header_json(),
-        "thresholds": {"window_cells": o.window, "periodic_max": o.periodic_max, "min_lag_cells": o.min_lag, "line_min_m": r3(r.line_min_m), "line_quantile": o.line_quantile, "line_gap_cells": o.line_gap, "beach_h_m": o.beach_h, "shallow_d_m": o.shallow_d, "segment_m": o.segment_m, "coast_cv_min": o.coast_cv_min, "coast_even_share": o.coast_even_share},
+        "thresholds": {"window_cells": o.window, "periodic_max": o.periodic_max, "min_lag_cells": o.min_lag, "line_min_m": r3(r.line_min_m), "line_quantile": o.line_quantile, "line_gap_cells": o.line_gap, "beach_h_m": o.beach_h, "shallow_d_m": o.shallow_d, "segment_m": o.segment_m, "coast_cv_min": o.coast_cv_min, "coast_even_share": o.coast_even_share, "scale_peak_max": o.scale_peak_max, "scale_slope_min": o.scale_slope_min},
         "periodic": {"pass": r.periodic_pass, "windows_checked": r.windows_checked, "max_strength": r3(r.periodic_max), "findings": r.periodic.len(), "top": periodic},
         "lines": {"pass": r.lines_pass, "findings": r.lines.len(), "longest_m": r3(r.longest_line_m), "top": lines},
         "coast": coast,
+        "scale": scale,
     })
 }
 
@@ -743,7 +922,17 @@ pub fn overlay(f: &Field, r: &Report, scale: usize) -> Canvas {
     }
     decorate(&mut c, f, s);
     let verdict = if r.pass() { "PASS" } else { "FAIL" };
-    let head = format!("{verdict}  PERIODIC {}  LINES {}  COAST {}", r.periodic.len(), r.lines.len(), r.coast.as_ref().map(|c| if c.pass { "OK".to_string() } else { "EVEN".to_string() }).unwrap_or_else(|| "-".into()));
+    let sc = &r.scale;
+    let scale = if sc.skipped.is_some() {
+        "-"
+    } else if !sc.peak_pass {
+        "ONE BAND"
+    } else if !sc.slope_pass {
+        "TOO FINE"
+    } else {
+        "OK"
+    };
+    let head = format!("{verdict}  PERIODIC {}  LINES {}  COAST {}  SCALE {scale}", r.periodic.len(), r.lines.len(), r.coast.as_ref().map(|c| if c.pass { "OK".to_string() } else { "EVEN".to_string() }).unwrap_or_else(|| "-".into()));
     c.text(6, 6, &head, 2, if r.pass() { [0, 120, 0] } else { [180, 0, 0] });
     c
 }

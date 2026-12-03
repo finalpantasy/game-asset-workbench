@@ -1,9 +1,41 @@
 //! Synthetic fields for tests and demos: an island, spectral noise, a cone, and three fields with
-//! a known procedural tell (a sine-bump grid, a straight trench, a constant-width beach ring).
+//! a known procedural tell (a sine-bump grid, a straight trench, a constant-width beach ring,
+//! single-octave ridged noise).
 use super::fft::{fft2, C};
 use super::field::{Field, Rng};
 
-pub const KINDS: [&str; 6] = ["island", "noise", "cone", "bumps", "trench", "ring"];
+pub const KINDS: [&str; 7] = ["island", "noise", "cone", "bumps", "trench", "ring", "ridged"];
+
+/// Noise with all its power in a narrow ring around `wavelength` cells. Zero mean, unit standard
+/// deviation.
+pub fn band_noise(nx: usize, nz: usize, seed: u64, wavelength: f64) -> Vec<f32> {
+    let (w, h) = (nx.next_power_of_two(), nz.next_power_of_two());
+    let mut rng = Rng::new(seed);
+    let mut a: Vec<C> = (0..w * h).map(|_| C::new(rng.normal(), 0.0)).collect();
+    fft2(&mut a, w, h, false);
+    let f0 = 1.0 / wavelength;
+    for j in 0..h {
+        let fz = if j <= h / 2 { j as f64 } else { j as f64 - h as f64 } / h as f64;
+        for i in 0..w {
+            let fx = if i <= w / 2 { i as f64 } else { i as f64 - w as f64 } / w as f64;
+            let g = (-((fx.hypot(fz) - f0) / (0.25 * f0)).powi(2)).exp();
+            a[j * w + i].re *= g;
+            a[j * w + i].im *= g;
+        }
+    }
+    fft2(&mut a, w, h, true);
+    let mut out: Vec<f32> = Vec::with_capacity(nx * nz);
+    for j in 0..nz {
+        for i in 0..nx {
+            out.push(a[j * w + i].re as f32);
+        }
+    }
+    let n = out.len() as f64;
+    let mean = out.iter().map(|&v| v as f64).sum::<f64>() / n;
+    let sd = (out.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / n).sqrt().max(1e-12);
+    out.iter_mut().for_each(|v| *v = ((*v as f64 - mean) / sd) as f32);
+    out
+}
 
 /// Isotropic multi-scale noise by spectral synthesis: power falls as f^-beta. Zero mean, unit
 /// standard deviation. `beta` near 3 looks like rolling land; higher is smoother.
@@ -115,6 +147,14 @@ pub fn make(kind: &str, nx: usize, nz: usize, cell: f64, seed: u64) -> Result<Fi
                 }
             }
             f.sea_level = Some(0.0);
+        }
+        "ridged" => {
+            // One octave of ridged noise, the sharp-crested mountains of many terrain generators:
+            // every peak is the same size, 16 cells apart.
+            let n = band_noise(nx, nz, seed, 16.0);
+            for (k, v) in n.iter().enumerate() {
+                f.h[k] = (200.0 * (1.0 - v.abs() as f64).powi(2)) as f32;
+            }
         }
         _ => return Err(format!("unknown kind `{kind}`; kinds: {}", KINDS.join(", "))),
     }
